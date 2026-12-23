@@ -240,6 +240,33 @@ Always use **context7** (`mcp__context7`) to fetch up-to-date docs before using 
 
 Libraries in use: `express`, `react`, `react-router-dom`, `prisma`, `tailwindcss`, `@anthropic-ai/sdk`, `better-auth`, `cors`, `shadcn`, `lucide-react`, `react-hook-form`, `zod`.
 
+## Terraform infrastructure
+
+Before Terraform work, read [infra/CLAUDE.md](infra/CLAUDE.md) for the current
+checkpoint, ownership decisions, teaching approach, and the next lesson; also
+read [infra/README.md](infra/README.md) for file structure and resource wiring.
+
+Checkpoint recorded 2026-12-23: all 70 declared managed testing resources are in
+local state, and the user confirmed a full no-change plan after the final GitHub
+deployment policy import. This is our declared scope, not a complete AWS-account
+inventory. The next lesson is shared S3 state and locking; neither remote state,
+Terraform CI, nor production infrastructure has been configured.
+
+The user is learning one concept/resource at a time. Explain each new file,
+keyword, chosen label, reference, and command before using it. Say whether an
+operation changes local configuration, local state, or AWS. Do not generate the
+remaining infrastructure in one step or redo completed imports.
+
+Preserve the imported testing behavior. Frontend caching improvements are
+explicitly deferred until after adoption and before creating production Terraform.
+Do not change caching now. Keep the documented temporary function publish ignore
+and other lifecycle decisions visible; see infra/CLAUDE.md before updates.
+
+Account-specific inventory and console/setup history stay in the ignored
+docs/AWS-INFRASTRUCTURE-HANDOVER.md. Do not expose that private inventory in shared
+agent notes or commit it. Keep state, backups, saved plans, credentials, and
+provider downloads out of Git.
+
 ## Resolvane brand palette
 
 Use deep teal primary actions (`#0F766E` in light mode, `#5EEAD4` in dark mode), cool slate neutrals, and mint AI surfaces through the semantic tokens in `client/src/index.css`. Keep status and destructive colors semantic and distinct from branding. The favicon uses the light primary teal.

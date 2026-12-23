@@ -6,5 +6,8 @@ e2e/test-results/
 smoke/playwright-report/
 smoke/test-results/
 
+# Local AWS inventory and Terraform learning context.
+/docs/AWS-INFRASTRUCTURE-HANDOVER.md
+
 # Claude Code agent memory (auto-generated, not application code)
 **/.claude/agent-memory/

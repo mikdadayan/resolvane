@@ -1,0 +1,429 @@
+# Terraform agent context
+
+Read the root `CLAUDE.md` and `infra/README.md` before changing Terraform. Infrastructure is being brought
+under Terraform gradually by importing existing testing resources. Preserve
+existing AWS settings during import and restructuring; propose improvements as
+separate changes. Do not treat an import as permission to recreate resources.
+
+Current checkpoint: all 70 declared managed resources are present in local
+testing state, with no missing declarations or pending imports in that scope.
+The user confirmed a full no-change plan after the final GitHub frontend policy
+import. This is a declaration/state audit, not proof every AWS account resource
+has been discovered. State and private inventory are confirmed ignored by Git.
+Shared S3 state/locking and Terraform CI are not configured yet; discuss shared
+state next. Keep the deferred frontend caching work before production creation.
+
+
+## Resume here
+
+Checkpoint recorded 2026-12-23: existing testing infrastructure has been adopted,
+not newly provisioned. Terraform CLI is 1.17.1; the AWS provider is locked to
+6.74.0 (constraint ~> 6.0). Recheck tooling/lock files rather than silently upgrading.
+
+1. Read this file and README.md. For actual identifiers and console/setup history,
+   read ../docs/AWS-INFRASTRUCTURE-HANDOVER.md if present locally. It is ignored;
+   do not add it to Git. If missing in a clone, use configuration and read-only
+   inspection rather than inventing identifiers.
+2. The user just confirmed No changes after importing the frontend GitHub
+   deployment policy. Every declared managed resource has a local state entry.
+   Do not repeat imports or restart the Terraform introduction.
+   If state is missing in a new checkout, recover the authoritative state before
+   planning/applying; do not interpret missing local state as missing AWS resources
+   or generate a plan to recreate the existing environment.
+3. The next lesson is shared state: explain an S3 backend, state ownership,
+   locking and stale-plan rejection before adding configuration. Backend storage
+   is distinct from the application frontend bucket. No state bucket, backend,
+   locking, Terraform workflow, or production environment has been configured.
+4. A backend migration needs separate design for bucket bootstrap/ownership and
+   appropriate permissions; current human learning access is read-only. Preserve
+   the local state and review the target account/location before migration. Do
+   not overwrite a remote state object or discard the existing state.
+5. Future CI uses a dedicated Terraform role; the imported GitHub role deploys
+   applications and does not become the Terraform administration role.
+6. Stop at each concept for the user's questions. The user runs AWS inspection,
+   imports, and plans; agents edit local files and run local checks. Clearly
+   distinguish what was actually run from commands handed to the user.
+
+### Declared resources at the checkpoint
+
+| Module | Managed resources | Scope |
+|---|---:|---|
+| network | 40 | VPC, six subnets, routes/associations, gateways/EIP, endpoints, SGs/rules |
+| database | 2 | RDS PostgreSQL and DB subnet group |
+| registry | 1 | ECR backend repository |
+| iam | 8 | Execution role/permissions, GitHub OIDC, deployment role/three inline policies |
+| observability | 1 | Backend CloudWatch log group |
+| application | 4 | ECS cluster, capacity association, task baseline, service |
+| configuration | 1 | Secrets Manager metadata only |
+| load_balancing | 3 | ALB, target group, HTTP listener |
+| frontend | 9 | S3/settings/policy, OAC, function, distribution |
+| edge_security | 1 | CloudFront-scoped WAF web ACL |
+| **Total** | **70** | Three read-only data sources are counted separately |
+
+A no-change plan respects the documented lifecycle ignores below. It is not a
+full AWS-account inventory, a security audit, or proof of production readiness.
+This count is a dated checkpoint: verify it if configuration or state changes.
+
+### Wiring to preserve
+
+- Environment main.tf passes network outputs to RDS, ALB, and the ECS service.
+- Registry repository ARN feeds the GitHub ECR policy through the environment.
+- Secret metadata ARN feeds execution-role permission and ECS secret-key references;
+  secret values remain outside Terraform.
+- Execution-role ARN and CloudWatch group name feed the task definition.
+- ALB listener forwards to the target group; the ECS service registers task IPs.
+- ALB DNS feeds CloudFront's backend origin; S3's regional hostname feeds its
+  frontend origin. Behaviors choose the origin; they are not separate resources.
+- S3 origin references OAC. The bucket policy grants GetObject to the CloudFront
+  service only when SourceArn equals this distribution's ARN.
+- Default viewer-request behavior references the published SPA function.
+- WAF module receives the us-east-1 provider alias and exports the web ACL ARN
+  to CloudFront. CloudFront's web_acl_id owns the association.
+- Application and frontend outputs feed the GitHub inline policies. Keep these
+  resource references precise; avoid module-wide IAM/application dependencies.
+
+## Existing implementation and adoption decisions
+
+Current structure:
+
+```text
+infra/
+├── environments/
+│   └── testing/       # Root configuration: provider, module calls, identity, state
+└── modules/
+    ├── network/       # VPC, subnets, gateways, routes, endpoints, security groups
+    ├── registry/      # Imported backend ECR repository; no repository/cleanup policies
+    ├── iam/           # Imported execution role, managed attachment, and inline policy
+    ├── observability/ # Imported backend CloudWatch log group
+    ├── application/   # Imported ECS cluster, capacity association, task, and service
+    ├── configuration/ # Imported secret metadata; request defaults recorded in state
+    ├── load_balancing/ # Imported ALB, target group, and HTTP listener
+    ├── frontend/      # Imported bucket/settings/OAC/function/distribution/bucket policy
+    ├── edge_security/ # Imported WAF web ACL; no customer-managed logging configuration
+    └── database/      # RDS DB subnet group and PostgreSQL instance definition
+```
+
+Structure and ownership rules:
+
+- Run Terraform from the environment directory. Its `main.tf` explicitly selects
+  child modules through `source` paths. Terraform combines `.tf` files within a
+  directory; it does not automatically load nested directories.
+- Keep AWS provider configuration and authentication selection at the environment
+  level. Child modules declare their provider requirements in `versions.tf` and
+  inherit the configured provider; do not add independent login/provider setups
+  inside each module.
+- Testing's default provider remains eu-north-1. An additional aliased provider
+  aws.us_east_1 selects us-east-1 using the same external credentials. Only the
+  edge_security module receives it via providers={aws=aws.us_east_1}, for WAF
+  scope CLOUDFRONT. Modules do not configure credentials themselves.
+- Group resources by responsibility. Use descriptive files within a module, such
+  as `subnets.tf`, `routes.tf`, and `security_group_rules.tf`. These filenames are
+  conventions, not execution order. Resource references express dependencies.
+- The environment owns its state, `.terraform/` working directory, and
+  `.terraform.lock.hcl`. Child modules called from it share that state. Commit
+  the dependency lock file; keep state, backups, saved plans, local variable
+  files, credentials, and provider downloads ignored as configured in
+  `infra/.gitignore`.
+- `modules/database` accepts subnet IDs and the database security group ID from
+  network outputs through testing's `main.tf`, which also supplies the existing
+  KMS key ARN. The subnet group and PostgreSQL instance are imported; the latest full
+  no-change plan confirmed their current agreement after the import controls were adjusted. Password management is intentionally omitted for this import; a fresh
+  deployment needs a separate credential provisioning design. The instance has
+  Terraform `prevent_destroy = true`; AWS deletion protection remains unchanged.
+  `skip_final_snapshot = true` preserves the provider's import default, not an
+  AWS setting. Only the request-only `apply_immediately` flag is ignored to avoid
+  an update just to populate its imported default; revisit this when managing
+  update timing. Design final-snapshot policy before production use. Do not
+  broaden lifecycle ignores to hide actual database configuration differences.
+  Add `environments/production` with separate state when production work begins.
+  That directory is planned; avoid
+  empty placeholder modules or one module per individual resource.
+- The network module currently preserves testing-specific values. Before using
+  it in production, introduce explicit inputs for environment differences.
+  Define inputs in `variables.tf` and expose values needed by other modules in
+  `outputs.tf`; connect modules through the environment rather than reaching
+  directly into another module's internal resources.
+- `modules/iam` describes the imported ECS task execution role and trust policy.
+  Its AWS-managed policy attachment and secret-read inline policy are imported;
+  the user confirmed a no-change plan. The inline policy receives the existing
+  secret ARN through testing's `main.tf`; no secret values are read or managed.
+  Manage these policies as separate
+  `aws_iam_role_policy_attachment` and `aws_iam_role_policy` resources; do not use
+  deprecated/exclusive policy arguments on `aws_iam_role` or recreate the
+  AWS-managed policy document. Confirm role import before expecting no changes.
+- `iam/github_oidc.tf` now describes the inspected GitHub IAM OIDC provider:
+  issuer https://token.actions.githubusercontent.com, client_id_list containing
+  sts.amazonaws.com, existing thumbprint and Name tag supplied by testing. Import
+  and a no-change plan are confirmed. This AWS IAM identity-provider resource is distinct from Terraform's
+  AWS provider plugin. CLI omits the issuer scheme; Terraform includes https://.
+  Preserve the stored thumbprint, but do not confuse it with JWT signing keys.
+  The OIDC provider alone grants no access. `github_deploy_role.tf` describes the
+  inspected role/trust, with import and no-change plan confirmed: path /, max session 3600, no tags,
+  description, or permissions boundary. prevent_destroy guards adoption. Its
+  Federated principal references the imported OIDC ARN; preserve
+  sts:AssumeRoleWithWebIdentity and StringEquals on aud=sts.amazonaws.com and
+  the exact sub passed by testing, including owner/repository IDs and environment.
+  Do not normalize the subject to a generic owner/repo string. This is separate
+  from the ECS task execution role. No managed policies are attached.
+  `github_ecr_policy.tf` describes ResolvaneGitHubECRPush as
+  aws_iam_role_policy.github_ecr_push, with import confirmed in local state. It references the
+  deployment role name and receives backend_repository_arn from registry's new
+  output through testing. Preserve AuthenticateToECR (GetAuthorizationToken on *)
+  and PushBackendImages (six inspected actions on that repository only).
+  `github_ecs_policy.tf` now describes DeployResolvaneTestingECS as
+  aws_iam_role_policy.github_ecs_deploy; import and a no-change plan are confirmed. Application's new
+  outputs expose cluster ARN, service id (ARN), and task arn_without_revision;
+  testing passes them to IAM. Preserve all five statements, Sids/actions,
+  RunTask resource family:* plus cluster ArnEquals, DescribeTasks task-prefix/*,
+  and PassRole to the existing execution role with PassedToService ecs-tasks.
+  replace(:cluster/,:task/) derives the task prefix from the cluster ARN. Do not
+  add broad module-level IAM/application depends_on; individual dependencies
+  keep the execution role independent from the GitHub deployment policy.
+  `github_frontend_policy.tf` now describes DeployResolvaneTestingFrontend as
+  aws_iam_role_policy.github_frontend_deploy; import and a no-change plan are confirmed. Frontend's new
+  outputs expose bucket/distribution ARNs, passed through testing to IAM.
+  Preserve ListFrontendBucket (ListBucket on bucket), DeployFrontendFiles
+  (GetObject/PutObject/DeleteObject on bucket/*), RefreshFrontendCache
+  (CreateInvalidation/GetInvalidation on distribution). No caching changes or
+  workflow invalidation steps are introduced by importing these permissions.
+- `modules/observability` describes the backend CloudWatch log group, with its
+  name and seven-day retention supplied by testing and `STANDARD` class. Import
+  and a no-change plan are confirmed.
+  ECS manages runtime log streams; do not add those to
+  Terraform. IAM logging permissions and task logging configuration are separate.
+- `modules/application` describes the imported ECS cluster: Container
+  Insights disabled, ECS Exec logging `DEFAULT`, existing tags. Cluster import
+  is confirmed in local state. Capacity provider associations (`FARGATE`,
+  `FARGATE_SPOT`, empty default strategy) are declared in their separate resource,
+  and import/plan success was confirmed by the user. These providers need no custom
+  `aws_ecs_capacity_provider` resources. Task-definition code and its role/log
+  wiring are added; revision 7 is imported with a user-confirmed no-change plan.
+  Service code is added in `service.tf`; its import is confirmed in local state.
+  The latest audit covers all 70 declared managed resources, including this service.
+  ECS autoscaling inventory returned `ScalableTargets: []` for this service's
+  DesiredCount dimension. No scaling target/policies need importing. Frontend S3
+  inventory has begun; bucket import and a no-change plan are confirmed. The
+  versioning and encryption imports and no-change plans are confirmed. Public
+  access blocking is imported with a confirmed no-change plan. Ownership controls
+  are imported with a confirmed no-change plan. OAC import and a no-change plan
+  are confirmed; the SPA function is imported with a temporary publish-only ignore;
+  its no-change plan is confirmed.
+  Do not confuse ECS Exec logging with normal container logging, or available
+  capacity providers with the service's actual task placement strategy.
+- The deployed task definition was inspected at revision 7: Fargate/awsvpc,
+  Linux/X86_64, CPU 512 and memory 1024, one essential backend container on port
+  3000, a digest-pinned image, existing secret-key references, and `/health`
+  container check. Preserve these inspected values, not older sizing assumptions.
+  `awslogs-stream-prefix` is `ecs`. No task role is present in that revision.
+  IAM exposes `task_execution_role_arn` and observability exposes
+  `backend_log_group_name`; testing's `main.tf` now passes these into application
+  inputs alongside the inspected image/family, non-secret environment variables,
+  log Region, and secret ARN. `task_definition.tf` matches revision 7 without a
+  task role or tags and without retrieving secret values. Its container document
+  uses `jsonencode` and ECS JSON field names, not Terraform nested blocks.
+  `prevent_destroy` blocks replacement/deregistration during adoption while the
+  resource definition remains present. This is a baseline of the inspected
+  revision, not automatic tracking of CI releases; do not add broad ignores to
+  force a no-change plan. The exact-revision import and no-change plan are confirmed.
+  The backend release workflow renders/deploys revisions from the same family.
+  Service ownership is explicit: ignore only `task_definition` on the service so
+  GitHub releases select the deployed revision; Terraform manages its other
+  infrastructure settings. The imported task definition remains a baseline,
+  without automatic tracking of CI revisions. Coordinate intentional baseline
+  updates with the release workflow.
+  Service settings preserve desired count 1; FARGATE weight 1/base 0 (no
+  launch_type); LATEST platform/REPLICA; private backend subnets/SG, no public IP;
+  backend target group and backend:3000; ECS/ROLLING, bake 0, min healthy 100%,
+  max 200%; circuit-breaker rollback enabled; 60s grace; AZ rebalance ENABLED;
+  Exec disabled; managed tags true, propagation NONE, no custom tags. No service
+  discovery, Service Connect, or placement rules. Autoscaling inventory confirmed
+  no scalable target; desired count remains Terraform-managed, with no ignore.
+  The load-balancing target ARN output depends on the listener; IAM role ARN
+  output depends on its attached and inline policies. The service depends on
+  cluster capacity association. These ensure readiness before starting tasks.
+  No explicit service iam_role is set for awsvpc; ECS uses its service-linked role.
+- `modules/configuration` describes imported backend secret metadata only.
+  Its first plan showed the Terraform-only defaults `recovery_window_in_days = 30`
+  and `force_overwrite_replica_secret = false` absent from imported state. They
+  are now explicit in code. Provider 6.74.0 was checked: changes limited to these
+  fields do not issue AWS mutation calls. A reviewed saved-plan apply to record
+  them in state is confirmed by inspecting local state; the latest full no-change
+  plan is confirmed by the user. Do not add ignore
+  rules or manually edit state just to suppress these defaults. The recovery
+  window is used on future deletion, not a current deletion or retention policy.
+  Testing supplies the name, and its `backend_secret_arn`
+  output now feeds IAM and task-definition inputs instead of repeated literals.
+  Metadata inspection reported no tags, description, custom KMS key, rotation
+  configuration, or replicas. Preserve default encryption by omitting the key.
+  `prevent_destroy` guards deletion/replacement while the definition exists.
+  Never retrieve/manage secret values or their versions/stages during this import;
+  no `aws_secretsmanager_secret_version` resource or value data source is used.
+  The provider reads its resource policy on refresh; imported state records none.
+- `modules/load_balancing` describes the imported internet-facing IPv4 ALB.
+  Network outputs supply the two public subnets and ALB SG
+  through testing's `main.tf`. Preserve the inspected tags (including
+  `ManagedBy = manual`) and ALB attributes during adoption. S3 access/connection/
+  health-check logs are disabled with no bucket, so optional logging blocks are
+  omitted. Installed provider schema was checked; it does not expose the newer
+  TLS key-exchange-header attribute (observed disabled). Do not invent unsupported
+  arguments. DNS/hosted-zone values are AWS-generated. The backend target group
+  is imported from `target_groups.tf`; the HTTP listener definition is added in
+  `listeners.tf` and is imported. ECS service import is also confirmed. The
+  target group's VPC comes from the network module output.
+  Preserve IP/IPv4 targets, HTTP/HTTP1 port 3000, round robin, 300s drain, no slow
+  start, disabled stickiness, inherited cross-zone balancing, and no tags. Health
+  check: HTTP /health on traffic-port, 30s interval, 5s timeout, healthy 5,
+  unhealthy 2, matcher 200. Target-group health thresholds are count 1 with
+  percentages off. The listener connects ALB/group; ECS dynamically registers
+  task IPs. Do not define static task-IP target attachments or confuse ALB health
+  checks with the ECS container health check.
+  Listener inventory: HTTP port 80, Server response header enabled, no custom
+  response-header values or tags, one default forward action only. Preserve order
+  1, target weight 1, forward-action stickiness disabled with duration 3600.
+  Provider import guidance requires both top-level and nested forward target
+  ARNs; they reference the same target group. Default action is managed inside
+  the listener, not as a separate listener-rule resource. No additional path/host
+  rules or HTTPS listener were found; do not invent them during import.
+- `modules/frontend` declares the S3 bucket, versioning, default encryption,
+  public-access block, and ownership controls, with its
+  name supplied by testing and `prevent_destroy` while the definition exists.
+  Bucket/versioning/encryption imports and no-change plans are confirmed. Default encryption
+  is described in `bucket_encryption.tf` with AES256 and the returned
+  bucket_key_enabled=true flag. No KMS key is introduced.
+  `bucket_public_access.tf` preserves all four public-access block flags as true;
+  its import and no-change plan are confirmed. It references the bucket ID; it is separate from the
+  bucket policy that grants CloudFront access.
+  `bucket_ownership.tf` preserves BucketOwnerEnforced (bucket account owns
+  objects; ACLs disabled) and references the bucket ID. Its import and no-change
+  plan are confirmed.
+  `bucket_versioning.tf` references the bucket ID and preserves status Enabled.
+  This manages the setting, not individual object versions. Release workflows
+  manage uploaded object contents. Do not
+  manage uploaded frontend files as Terraform resources. Use separate resources
+  for versioning, encryption, ownership, public-access block, and policy rather
+  than deprecated inline bucket arguments; all declared frontend resources
+  are imported and covered by the latest no-change plan.
+  Inspected settings: eu-north-1, no tags, versioning Enabled, SSE-S3 AES256 with
+  BucketKeyEnabled reported true, all public-access block flags true, ownership
+  BucketOwnerEnforced. Bucket Keys are an SSE-KMS optimization, not a general
+  encryption toggle; preserve returned settings during adoption.
+  Existing bucket policy grants CloudFront GetObject on bucket objects, scoped
+  to the existing distribution ARN (private inventory). Version 2008-10-17, ID
+  PolicyForCloudFrontPrivateContent, Sid AllowCloudFrontServicePrincipal.
+  `origin_access_control.tf` declares the inspected S3 OAC: name supplied by
+  testing, signing_behavior always, signing_protocol sigv4, description explicitly
+  empty to preserve the existing configuration instead of the provider default.
+  Its import and no-change plan are confirmed. Its resource ID connects to the distribution's S3
+  origin; OAC signs requests, while the separate bucket policy grants access.
+  Distribution origin inventory confirmed S3/OAC and ALB (http-only port 80).
+  Behavior inventory confirmed default S3, /api/* ALB (seven methods), /health
+  ALB (GET/HEAD); all https-only and compressed. All three reference AWS-managed
+  CachingDisabled (all TTLs zero) and AllViewerExceptHostHeader (all cookies/query
+  strings and headers except Host). Reference these managed policies, not copies.
+  Only default associates the SPA function at viewer-request.
+  Distribution tags inspected: one Name tag, existing value in private inventory;
+  preserve it even though its name mentions backend and the distribution serves both.
+  `function.tf` declares the inspected function with runtime cloudfront-js-2.0,
+  empty comment, publish=true, name supplied by testing, and chomp(file()) reading
+  module-local spa-routing.js. That file preserves user-supplied LIVE code:
+  final URI segment without a dot rewrites to /index.html; URL is not redirected.
+  Function import is confirmed. Initial plan showed a local final-newline mismatch
+  and publish=true absent from imported state. chomp() fixes the code mismatch;
+  local state code equals the captured LIVE code without the added final newline.
+  The user confirmed only publish=true remains. Applying it calls AWS publish,
+  not a state-only normalization. A temporary ignore_changes=[publish] preserves
+  that unset instruction during read-only adoption; the user confirmed No changes.
+  Remove this ignore before managing function updates: otherwise imported publish
+  may stay unset and code updates may affect DEVELOPMENT without publishing LIVE.
+  Code/runtime checks remain active. No manual state edit was introduced.
+  `distribution.tf` now references its ARN on the default viewer-request behavior;
+  distribution import and no-change plan are confirmed. `policies.tf` reads AWS-managed policies by name.
+  Testing passes ALB DNS from load_balancing.backend_domain_name plus the exact
+  existing backend origin ID, WAF ARN, and distribution tags. The S3 origin uses
+  the bucket regional domain for origin ID/hostname and the imported OAC ID.
+  Preserve /api/* then /health ordering, all HTTPS-only/compressed, all current
+  caching disabled. General settings: enabled, index.html, PriceClass_All,
+  HTTP/2, IPv6, default certificate/TLSv1, no aliases/geo restriction/custom
+  errors/legacy access logging. No custom ACM certificate is needed.
+  Omit disabled Origin Shield and legacy empty S3 OAI blocks to match provider
+  representation. No S3 read-timeout field exists in installed provider schema.
+  Distribution prevent_destroy guards deletion/replacement during adoption.
+  WAF association is preserved as an ARN input, now from edge_security's output;
+  its web ACL is imported with a confirmed no-change plan. `bucket_policy.tf` describes the existing single bucket
+  policy with jsonencode, preserving Version/Id/Sid, CloudFront service principal,
+  GetObject on the bucket ARN plus /*, and StringEquals AWS:SourceArn referencing
+  the imported distribution ARN. No repeated literal resource ARNs are needed.
+  Bucket policy import and no-change plan are confirmed. Optional S3 inventory
+  confirmed no lifecycle rules, no CORS configuration, and no website hosting
+  (the corresponding NoSuch*Configuration responses). get-bucket-logging returned
+  no configuration. No resources are added for these absent settings; do not
+  enable them as part of adoption. Other optional features have not been assumed.
+
+- `modules/edge_security` describes the inspected WAF web ACL in us-east-1,
+  scope CLOUDFRONT, existing name supplied by testing. It preserves default Allow,
+  three AWS-managed groups (AmazonIpReputationList/CommonRuleSet/KnownBadInputsRuleSet),
+  group-level Count overrides, priorities 0/1/2, metrics/sampling enabled, empty
+  description, and no tags. These groups observe matches rather than block;
+  review enforcement before production, do not change it during adoption.
+  Inline rules preserve the existing simple web ACL in one resource; no custom
+  rule groups are created. prevent_destroy guards adoption. Import and a no-change
+  plan are confirmed. GetLoggingConfiguration returned WAFNonexistentItemException:
+  no customer-managed logging configuration to import; the web ACL itself exists.
+  Its web_acl_arn output feeds frontend through testing. CloudFront's web_acl_id
+  owns the association; do not add aws_wafv2_web_acl_association for CloudFront.
+  OnSourceDDoSProtectionConfig returned by AWS is unsupported in installed
+  provider 6.74.0 schema and remains unmanaged; do not invent arguments.
+  Capacity and response metadata are computed. Sampled requests/metrics are not
+  full logging. GitHub OIDC, its deployment role, and all three inline policies
+  are imported; those permissions are separate from the ECS task execution role.
+
+- **Required before production Terraform:** the user explicitly deferred frontend
+  caching improvements until after current import/adoption, but before creating
+  production Terraform. Do not change AWS caching or deployment headers now.
+  Later update Terraform and apply the reviewed change to testing AWS; also update
+  frontend deployment Cache-Control headers. Cache hashed JS/CSS assets for a long
+  time (immutable names); keep index.html and config.js fresh; retain disabled
+  caching for API/health. Check SPA route rewrites, release switching, and rollback
+  behavior. Align CloudFront cache policies with object headers, verify behavior,
+  then carry the reviewed design into production. No caching improvement is
+  implemented yet; all current CloudFront behaviors have caching disabled.
+
+Authentication, changes, and verification:
+
+- Local learning currently uses an AWS CLI profile authenticated through IAM
+  Identity Center SSO with read-only permissions. The AWS provider reads the
+  selected profile and cached credentials; do not put access keys in Terraform.
+  Check the intended account and role before AWS operations. Read-only access
+  supports inspection and local imports, not AWS infrastructure changes.
+- Automated Terraform deployments with OIDC and a dedicated IAM role, shared
+  remote state with locking, and reviewed plan/apply workflows are future work.
+  Do not describe them as already configured.
+- Moving a resource into a module changes its Terraform address. Preserve its
+  association with the existing AWS resource using explicit `moved` blocks when
+  a migration is needed. The initial network module migration was already
+  completed with `terraform state mv`; its redundant `moved.tf` was removed.
+  Do not reintroduce those mappings for the current local state. Teammates
+  managing the same infrastructure should use shared state once configured,
+  not independent copies. Use `terraform state mv` only
+  when deliberately needed, explain its local state effect, and avoid creating
+  unnecessary intermediate backups. Never manually edit state JSON.
+- Run `terraform fmt -recursive -check` and `terraform validate` for Terraform
+  changes. Run `terraform init` after changing module sources or provider
+  requirements. Review `terraform plan` against AWS; import-only or structural
+  work should propose no AWS resource changes. Clearly distinguish successful
+  local validation from an actual AWS plan and commands the user still needs
+  to run. Do not run an infrastructure-changing apply as part of restructuring.
+- Keep the private AWS inventory in the ignored
+  `docs/AWS-INFRASTRUCTURE-HANDOVER.md`. Do not copy account-specific inventory
+  or secrets into shared agent context unnecessarily.
+
+Teaching and collaboration:
+
+The user is new to Terraform and wants to learn one concept at a time. Before
+introducing a file, block, or command, explain its purpose in plain language,
+where it belongs, who creates it, and whether it changes local files, state, or
+AWS. Distinguish names we choose from Terraform/provider-defined keywords and
+resource types. Explain references and dependencies explicitly. State which
+commands you already ran and which commands the user should run next. Do not
+silently advance through several new concepts or generate the entire remaining
+infrastructure at once.
