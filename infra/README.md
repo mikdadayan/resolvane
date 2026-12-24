@@ -7,18 +7,32 @@ Run Terraform from `infra/environments/testing`. This directory is the root
 configuration: it selects modules and owns the provider configuration, dependency
 lock file, and state.
 
+State-storage preparation now has a separate root at `infra/bootstrap`; run its
+commands from that directory. The user created its bucket, versioning,
+public-access block, default SSE-S3 encryption, ownership controls, and HTTPS
+client restriction: 6 resources are recorded in bootstrap's separate state.
+The user confirmed a fresh no-change bootstrap plan. Testing's state has migrated
+to S3 with native locking; its subsequent plan proposed no AWS resource changes,
+only a caller_arn output change after switching SSO profiles. Bootstrap's state
+has also migrated, using bootstrap/terraform.tfstate; the user confirmed its
+post-migration No changes plan. Both roots now use S3/native locking.
+See [bootstrap/README.md](bootstrap/README.md).
+
 Current checkpoint: all 70 declared managed resources are recorded in testing's
-local state, with no declared resources missing from state and no managed state
+state (now migrated to S3), with no declared resources missing from state and no managed state
 entries lacking a declaration. The user confirmed a full no-change plan after
 the last GitHub deployment policy import. This checks our declared scope; it is
 not a full inventory of every resource in the AWS account. State and private AWS
-inventory remain ignored by Git. Shared state/locking and Terraform CI are future
-work; discuss the shared S3 backend next, before enabling team/CI applies.
+inventory remain ignored by Git. Testing state/locking is active; Terraform CI
+is future work. The next learning step is dedicated Terraform CI authentication
+and reviewed plan/apply workflows, separate from application deployment.
 
 ```text
 infra/
+├── bootstrap/           # State-storage bucket/settings; separate S3 state
 ├── environments/
 │   └── testing/
+│       ├── backend.tf       # Active S3 backend with native state locking
 │       ├── main.tf          # Selects modules and supplies environment settings
 │       ├── providers.tf     # Configures the AWS provider and region
 │       ├── versions.tf      # Declares Terraform and provider requirements
@@ -477,10 +491,34 @@ Imported network addresses now start with `module.network.`, for example
 `module.network.aws_vpc.testing`. The local state was already migrated with
 `terraform state mv`, so no `moved.tf` file is needed for the current setup.
 State and its backups remain ignored by Git. Teammates managing this same
-infrastructure should use shared remote state once that is configured, rather
-than maintain independent copies.
+infrastructure must use the configured shared remote state rather than maintain
+independent copies. Both root migrations are complete; do not repeat them.
 
 After changing module references, run `terraform init` from the testing directory.
 Use `terraform validate` to check the configuration and `terraform plan` to
-compare it with AWS, using the existing read-only SSO profile. A configuration
+compare it with AWS. With shared state, use a profile authorized for both resource
+inspection and S3 state/lock operations, currently resolvane-infrastructure. A configuration
 restructuring alone should propose no AWS resource changes.
+
+The testing backend block now selects the created state bucket, object key
+testing/terraform.tfstate, Stockholm, SSE-S3 encryption, native S3 lockfile, and
+the expected account. It is Terraform core configuration, separate from AWS
+provider configuration; its literal values are read before resource evaluation.
+No credentials/profile are embedded: backend and provider use the selected
+external profile. Preparing the file does not migrate state. Review the settings,
+preserve an ignored backup, check the destination is not already in use, and
+observe versioning propagation before a deliberate init -migrate-state with the
+infrastructure profile. Do not run ordinary init/reconfigure/force-copy to bypass
+review. After migration, verify the state resource identities and a fresh plan.
+The native lock uses testing/terraform.tfstate.tflock; backend permissions need
+read/write on state and read/write/delete on the lock, even for read-only app
+plans with locking. Testing's migration and a subsequent plan have completed;
+do not repeat that migration. The plan showed only the caller identity output
+changing, not AWS resources. IAM reads were missing from the infrastructure
+permission set initially; after guidance to attach IAMReadOnlyAccess, the user
+reported a successful plan. Bootstrap/backend.tf uses the same bucket at
+bootstrap/terraform.tfstate; the user checked the empty destination, preserved
+a backup, migrated its state, and confirmed a No changes plan. Both local backend
+metadata files confirm S3/native locking. Never use the same key for these two
+independent states. Old local state files/backups are recovery copies; active
+infrastructure state is remote. .terraform/terraform.tfstate is backend metadata.
