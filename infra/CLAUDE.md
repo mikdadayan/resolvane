@@ -5,13 +5,19 @@ under Terraform gradually by importing existing testing resources. Preserve
 existing AWS settings during import and restructuring; propose improvements as
 separate changes. Do not treat an import as permission to recreate resources.
 
-Current checkpoint: all 70 declared managed resources are present in local
+Current checkpoint: all 70 declared managed resources were imported into
 testing state, with no missing declarations or pending imports in that scope.
 The user confirmed a full no-change plan after the final GitHub frontend policy
 import. This is a declaration/state audit, not proof every AWS account resource
 has been discovered. State and private inventory are confirmed ignored by Git.
-Shared S3 state/locking and Terraform CI are not configured yet; discuss shared
-state next. Keep the deferred frontend caching work before production creation.
+Testing has migrated to S3 state with native locking. Its post-migration plan
+completed with no AWS resource changes and only the caller_arn output changing
+from ReadOnlyAccess to ResolvaneTestingInfrastructure; no apply was requested.
+Bootstrap's six-resource state has also migrated to S3; the user confirmed its
+post-migration plan reported No changes. Local backend metadata confirms both
+roots use S3 with distinct keys and native locking. Do not repeat migrations.
+Terraform CI is next; no dedicated Terraform CI role or workflow exists yet.
+Keep deferred frontend caching before production creation.
 
 
 ## Resume here
@@ -30,14 +36,56 @@ not newly provisioned. Terraform CLI is 1.17.1; the AWS provider is locked to
    If state is missing in a new checkout, recover the authoritative state before
    planning/applying; do not interpret missing local state as missing AWS resources
    or generate a plan to recreate the existing environment.
-3. The next lesson is shared state: explain an S3 backend, state ownership,
-   locking and stale-plan rejection before adding configuration. Backend storage
-   is distinct from the application frontend bucket. No state bucket, backend,
-   locking, Terraform workflow, or production environment has been configured.
-4. A backend migration needs separate design for bucket bootstrap/ownership and
-   appropriate permissions; current human learning access is read-only. Preserve
+3. Bootstrap provisioning is complete: the user applied the reviewed saved plan
+   using the resolvane-infrastructure SSO profile and reported 6 added, 0 changed,
+   0 destroyed. Local bootstrap state confirms all six resource entries. The bucket
+   and its versioning, public-access block, default SSE-S3 AES256 encryption,
+   BucketOwnerEnforced, and HTTPS client restriction were created. The user
+   confirmed a fresh no-change bootstrap plan; do not reapply the old
+   bootstrap.tfplan file, which was already applied.
+   infra/bootstrap is a separate root with its own remote state, provider
+   lock file (copied from testing), and provider account guard/Stockholm Region.
+   force_destroy=false and prevent_destroy=true are Terraform destruction controls,
+   not AWS access controls. Default SSE-S3 uses S3-managed keys, not a new KMS key.
+   The bucket policy denies insecure client access and does not grant permissions.
+   Testing now uses that bucket at testing/terraform.tfstate, with encrypt=true,
+   use_lockfile=true, Stockholm, and the expected account guard. The user checked
+   the empty destination, made a local backup, confirmed copying state during
+   init -migrate-state, and completed a subsequent locked plan. Local initialized
+   backend metadata confirms s3 and the expected key. Do not repeat migration.
+   Bootstrap/backend.tf uses the same bucket with the DISTINCT
+   bootstrap/terraform.tfstate key. The user checked an empty destination, made
+   an ignored backup, migrated, and confirmed a post-migration No changes plan.
+   Local initialized metadata confirms S3/native locking for both roots. Remote
+   state is authoritative; old local infrastructure state files are recovery
+   copies, not the active backend. .terraform/terraform.tfstate is backend
+   metadata, not the infrastructure state. The state-storage bucket is separate
+   from the frontend bucket. Terraform CI is not configured.
+   The user configured resolvane-infrastructure using existing SSO session resolvane,
+   account/role fields were checked, and caller identity was reported successful.
+   It selects the existing infrastructure permission set, not a newly created role.
+   Keep resolvane-readonly for inspection; Infrastructure successfully provisioned
+   this bucket. Do not assume app-resource read-only grants include state writes
+   and lock creation/deletion. Backend access needs its own scoped permissions.
+   Bootstrap's state is remote and separate from testing's 70-resource state;
+   both states share a bucket under independent keys and lock objects.
+   Dedicated bootstrap/CI IAM access remains future work.
+   Before first uploading/migrating state, confirm versioning is enabled and
+   allow AWS's recommended first-enable propagation interval (currently 15 min).
+   The last bootstrap state-write timestamp and conservative first-upload time
+   are recorded in the private handover. Do not manage the actual state file
+   with an aws_s3_object resource.
+4. A backend migration needs appropriate permissions and an explicit decision
+   on bootstrap-state ownership/storage. Human access now includes read-only and
+   infrastructure SSO profiles. Preserve
    the local state and review the target account/location before migration. Do
    not overwrite a remote state object or discard the existing state.
+   Initial testing plan with the infrastructure profile lacked iam:GetRole and
+   iam:GetOpenIDConnectProvider: PowerUserAccess excludes most IAM reads. The user
+   was guided to attach IAMReadOnlyAccess to ResolvaneTestingInfrastructure in
+   Identity Center, then reported a successful complete plan. Do not claim the
+   exact attachment was independently inspected. ReadOnlyAccess alone lacks S3
+   state/lock writes. No provider/profile is hardcoded in the Terraform files.
 5. Future CI uses a dedicated Terraform role; the imported GitHub role deploys
    applications and does not become the Terraform administration role.
 6. Stop at each concept for the user's questions. The user runs AWS inspection,
@@ -88,6 +136,7 @@ Current structure:
 
 ```text
 infra/
+├── bootstrap/           # State-storage bucket/settings; separate S3 state
 ├── environments/
 │   └── testing/       # Root configuration: provider, module calls, identity, state
 └── modules/
@@ -390,14 +439,19 @@ Structure and ownership rules:
 
 Authentication, changes, and verification:
 
-- Local learning currently uses an AWS CLI profile authenticated through IAM
-  Identity Center SSO with read-only permissions. The AWS provider reads the
+- Local learning uses IAM Identity Center SSO profiles: resolvane-readonly for
+  inspection and resolvane-infrastructure for provisioning using an existing
+  infrastructure permission set. The AWS provider reads the
   selected profile and cached credentials; do not put access keys in Terraform.
   Check the intended account and role before AWS operations. Read-only access
-  supports inspection and local imports, not AWS infrastructure changes.
-- Automated Terraform deployments with OIDC and a dedicated IAM role, shared
-  remote state with locking, and reviewed plan/apply workflows are future work.
-  Do not describe them as already configured.
+  supports inspection and local imports, not AWS infrastructure changes. The
+  user successfully created the state bucket with the infrastructure profile;
+  this does not mean a dedicated Terraform automation role has been created.
+- Shared remote state with native S3 locking is configured for both roots.
+  Automated Terraform deployments with OIDC, a dedicated IAM role, and reviewed
+  plan/apply workflows remain future work. Reuse the imported GitHub OIDC provider,
+  but keep Terraform execution permissions separate from application deployment.
+  No CI role/workflow was added before the user's branch/commit checkpoint.
 - Moving a resource into a module changes its Terraform address. Preserve its
   association with the existing AWS resource using explicit `moved` blocks when
   a migration is needed. The initial network module migration was already

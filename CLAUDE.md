@@ -246,11 +246,19 @@ Before Terraform work, read [infra/CLAUDE.md](infra/CLAUDE.md) for the current
 checkpoint, ownership decisions, teaching approach, and the next lesson; also
 read [infra/README.md](infra/README.md) for file structure and resource wiring.
 
-Checkpoint recorded 2026-12-23: all 70 declared managed testing resources are in
-local state, and the user confirmed a full no-change plan after the final GitHub
+Adoption checkpoint recorded 2026-12-23: all 70 declared managed testing resources
+were imported, and the user confirmed a full no-change plan after the final GitHub
 deployment policy import. This is our declared scope, not a complete AWS-account
-inventory. The next lesson is shared S3 state and locking; neither remote state,
-Terraform CI, nor production infrastructure has been configured.
+inventory. Testing now uses shared S3 state and locking. Terraform CI and
+production infrastructure have not been configured.
+
+Bootstrap update: the user created the separate state-storage bucket and its
+five settings (6 resources in bootstrap's own state). Both roots' state migrations
+to distinct S3 keys are complete as of 2026-12-25. Testing's subsequent
+plan proposed only a caller_arn output change after switching SSO profiles, with
+no AWS resource changes. Bootstrap's post-migration plan reported No changes.
+Both backends use native S3 locking. Terraform CI is the next learning step;
+its dedicated role and workflows have not been created. Do not repeat migrations.
 
 The user is learning one concept/resource at a time. Explain each new file,
 keyword, chosen label, reference, and command before using it. Say whether an
