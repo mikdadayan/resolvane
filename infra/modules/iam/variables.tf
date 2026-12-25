@@ -38,6 +38,26 @@ variable "github_deploy_subject" {
   type        = string
 }
 
+variable "github_terraform_plan_role_name" {
+  description = "Name of the dedicated GitHub Actions Terraform plan role."
+  type        = string
+}
+
+variable "github_terraform_plan_subject" {
+  description = "Exact GitHub OIDC subject allowed to assume the Terraform plan role."
+  type        = string
+}
+
+variable "terraform_state_lock_arn" {
+  description = "Exact testing S3 lock-object ARN; the plan role may manage this lock but not write state."
+  type        = string
+}
+
+variable "terraform_plan_artifacts_arn" {
+  description = "S3 object ARN pattern for private testing plan uploads, separate from state and lock keys."
+  type        = string
+}
+
 variable "backend_repository_arn" {
   description = "Backend ECR repository ARN that GitHub Actions may push images to."
   type        = string

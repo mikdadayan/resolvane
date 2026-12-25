@@ -1,0 +1,111 @@
+name: Terraform plan (testing)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize testing-state operations; the S3 lock also protects local runs.
+concurrency:
+  group: terraform-testing-state
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan testing infrastructure
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Matches the environment in the plan role's GitHub OIDC subject.
+    environment: testing
+    outputs:
+      plan_bucket: ${{ steps.store_plan.outputs.bucket }}
+      plan_key: ${{ steps.store_plan.outputs.key }}
+      plan_version_id: ${{ steps.store_plan.outputs.version_id }}
+      plan_checksum_sha256: ${{ steps.store_plan.outputs.checksum_sha256 }}
+      source_sha: ${{ github.sha }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: infra/environments/testing
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+
+    steps:
+      - name: Check out this commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.1"
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        working-directory: .
+        run: terraform fmt -check -recursive infra
+
+      - name: Check required environment variables
+        env:
+          PLAN_ROLE_ARN: ${{ vars.AWS_TERRAFORM_PLAN_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          PLAN_BUCKET: ${{ vars.AWS_TERRAFORM_PLAN_BUCKET }}
+        run: |
+          : "${PLAN_ROLE_ARN:?Set AWS_TERRAFORM_PLAN_ROLE_ARN in the testing environment}"
+          : "${AWS_REGION:?Set AWS_REGION in the testing environment}"
+          : "${PLAN_BUCKET:?Set AWS_TERRAFORM_PLAN_BUCKET in the testing environment}"
+
+      - name: Authenticate to AWS using the Terraform plan role
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: "808291452215"
+          role-session-name: terraform-plan-${{ github.run_id }}
+
+      - name: Initialize testing configuration and shared state
+        run: terraform init -input=false -lockfile=readonly -no-color
+
+      - name: Validate testing configuration
+        run: terraform validate -no-color
+
+      - name: Plan testing infrastructure changes
+        run: terraform plan -input=false -no-color -lock-timeout=5m -out=testing.tfplan
+
+      # Binary plans can contain sensitive state/configuration. Keep them private.
+      - name: Preserve the exact plan in private S3 storage
+        id: store_plan
+        env:
+          PLAN_BUCKET: ${{ vars.AWS_TERRAFORM_PLAN_BUCKET }}
+        run: |
+          PLAN_KEY="plans/testing/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/${GITHUB_SHA}/testing.tfplan"
+          PLAN_CHECKSUM_SHA256=$(openssl dgst -sha256 -binary testing.tfplan | openssl base64 -A)
+          PLAN_VERSION_ID=$(aws s3api put-object \
+            --bucket "$PLAN_BUCKET" \
+            --key "$PLAN_KEY" \
+            --body testing.tfplan \
+            --expected-bucket-owner 808291452215 \
+            --server-side-encryption AES256 \
+            --checksum-algorithm SHA256 \
+            --checksum-sha256 "$PLAN_CHECKSUM_SHA256" \
+            --if-none-match '*' \
+            --metadata "commit=${GITHUB_SHA},run-id=${GITHUB_RUN_ID},run-attempt=${GITHUB_RUN_ATTEMPT}" \
+            --query VersionId \
+            --output text)
+
+          if [[ -z "$PLAN_VERSION_ID" || "$PLAN_VERSION_ID" == "None" || "$PLAN_VERSION_ID" == "null" ]]; then
+            echo "S3 did not return an object version; a versioned plan is required." >&2
+            exit 1
+          fi
+
+          printf 'bucket=%s\nkey=%s\nversion_id=%s\nchecksum_sha256=%s\n' \
+            "$PLAN_BUCKET" "$PLAN_KEY" "$PLAN_VERSION_ID" "$PLAN_CHECKSUM_SHA256" >> "$GITHUB_OUTPUT"
+          printf '### Saved Terraform plan\n\n- Commit: `%s`\n- S3 object: `s3://%s/%s`\n- Version: `%s`\n- SHA-256 (base64): `%s`\n\nNo infrastructure changes were applied.\n' \
+            "$GITHUB_SHA" "$PLAN_BUCKET" "$PLAN_KEY" "$PLAN_VERSION_ID" "$PLAN_CHECKSUM_SHA256" >> "$GITHUB_STEP_SUMMARY"

@@ -27,6 +27,48 @@ inventory remain ignored by Git. Testing state/locking is active; Terraform CI
 is future work. The next learning step is dedicated Terraform CI authentication
 and reviewed plan/apply workflows, separate from application deployment.
 
+The first CI addition is modules/iam/github_terraform_plan_role.tf: a plan role
+with a GitHub OIDC trust policy, now created in AWS. Testing/main.tf supplies
+its name and exact subject separately from the existing deploy-role inputs.
+The current subject matches the same testing GitHub environment (including the
+repository's immutable owner/repository IDs). Its permission file attaches the
+AWS-managed ReadOnlyAccess policy and adds an inline policy granting
+GetObject/PutObject/DeleteObject on testing's exact S3 .tflock object. The managed
+policy provides account-wide reads, including state. The applied inline policy
+allows lock writes/deletion. The additional inline policy StoreTestingTerraformPlans
+allows PutObject only under plans/testing/* for saved private plans; it grants
+no state writes. This is not isolation from reading bootstrap state.
+The lock ARN supplied by main.tf must match backend.tf's state key plus .tflock.
+The user applied the reviewed saved plan using resolvane-role-setup and reported
+3 added, 0 changed, 0 destroyed: role, managed-policy attachment, and inline policy.
+The original 70-resource adoption checkpoint predates these three additions;
+the initial testing total became 73. The user then reviewed/applied the additional
+artifact-storage policy and confirmed a fresh No changes plan. The expected
+applied testing total is now 74; this is not a new remote-state inventory audit.
+No apply role is added at this step. Trust uses the same web-identity mechanism as the
+console wizard; Terraform expresses it as assume_role_policy JSON.
+
+The first Terraform workflow is .github/workflows/terraform-plan.yml. It is a
+manual testing plan from master, using the testing GitHub environment and its
+AWS_TERRAFORM_PLAN_ROLE_ARN/AWS_REGION/AWS_TERRAFORM_PLAN_BUCKET variables. The
+user reported adding both the role ARN and plan-bucket variables.
+Use the existing private state-storage bucket as its value. It checks formatting,
+installs Terraform 1.17.1, assumes the
+plan role with OIDC, initializes the existing S3 backend with the committed
+provider lock, validates, displays a plan, saves testing.tfplan, and uploads that
+binary to plans/testing/<run-id>/<attempt>/<commit>/testing.tfplan in private S3.
+It records the exact S3 version, SHA256 checksum, key/bucket and source commit in
+job outputs and the run summary. Existing-key uploads are rejected and a missing
+version fails the job. No binary/state is uploaded as a GitHub artifact: this
+repository is public, and saved plans can contain sensitive information. The
+future apply must retrieve the exact recorded version and verify checksum/commit.
+Plan retention/cleanup is still a production design task. The workflow never
+applies. Concurrency and S3 locking protect the testing state. PR
+automation and reviewed apply are not implemented yet. The YAML must reach the
+default branch before Run workflow is available; no successful Actions run has
+been confirmed. A caller_arn output difference is expected when switching from
+local SSO to the GitHub role.
+
 ```text
 infra/
 ├── bootstrap/           # State-storage bucket/settings; separate S3 state
