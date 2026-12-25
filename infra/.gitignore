@@ -2,6 +2,7 @@
 *.tfstate
 *.tfstate.*
 *.tfplan
+*.tfplan.txt
 *.tfvars
 *.tfvars.json
 crash.log

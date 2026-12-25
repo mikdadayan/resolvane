@@ -5,7 +5,7 @@ under Terraform gradually by importing existing testing resources. Preserve
 existing AWS settings during import and restructuring; propose improvements as
 separate changes. Do not treat an import as permission to recreate resources.
 
-Current checkpoint: all 70 declared managed resources were imported into
+Adoption checkpoint: all 70 original declared managed resources were imported into
 testing state, with no missing declarations or pending imports in that scope.
 The user confirmed a full no-change plan after the final GitHub frontend policy
 import. This is a declaration/state audit, not proof every AWS account resource
@@ -16,7 +16,86 @@ from ReadOnlyAccess to ResolvaneTestingInfrastructure; no apply was requested.
 Bootstrap's six-resource state has also migrated to S3; the user confirmed its
 post-migration plan reported No changes. Local backend metadata confirms both
 roots use S3 with distinct keys and native locking. Do not repeat migrations.
-Terraform CI is next; no dedicated Terraform CI role or workflow exists yet.
+The user applied the reviewed saved plan using resolvane-role-setup and reported
+3 added, 0 changed, 0 destroyed. The GitHub plan role in
+modules/iam/github_terraform_plan_role.tf now exists in AWS. It reuses the
+existing GitHub provider and the same exact testing-environment subject as the
+deployment role, supplied through independent plan-role inputs in testing/main.tf.
+Its permission declarations are now in github_terraform_plan_policies.tf:
+an attachment of AWS-managed ReadOnlyAccess plus an inline policy granting
+GetObject/PutObject/DeleteObject on ONLY testing's exact .tflock object. The
+root supplies terraform_state_lock_arn, which must match backend.tf's key plus
+.tflock. ReadOnlyAccess supplies infrastructure/state reads; it is account-wide,
+not limited to this app, and includes reads of other S3 objects. Do not describe
+it as bootstrap-state read isolation. No state writes or application-resource
+write permissions are added to application resources/state. The additional
+inline policy StoreTestingTerraformPlans is declared as
+aws_iam_role_policy.github_terraform_plan_artifacts, allowing only PutObject on
+plans/testing/* in the existing private state bucket. This is separate from lock
+permissions. The user reviewed the saved plan's one addition, confirmed completion
+of the apply step and a subsequent fresh No changes plan. The expected applied
+testing count is now 74; no new SSO grant was needed. No apply role has been added.
+The user reviewed the three expected IAM additions; the agent read the saved
+plan's action summary and confirmed only those three creates plus caller_arn
+output update. The user then applied terraform-role-setup.tfplan successfully.
+An earlier No changes report was from another working directory.
+The user supplied the current SSO inline policy: creation/management is restricted
+to role/resolvane/* with ResolvaneApplicationRoleBoundary, so it cannot create
+these unbounded GitHub roles at /. Preserve those existing restrictions.
+The user configured a SEPARATE Identity Center custom permission set named
+ResolvaneTerraformBootstrap through the delegated administration console and
+assigned it to the intended setup user. Prepared inline JSON is in the private handover and temporary
+/tmp/resolvane-terraform-bootstrap-inline-policy.json. Its writes are scoped to
+the two exact proposed Terraform CI role ARNs, testing state, and testing lock;
+managed-policy attachments are limited to ReadOnlyAccess. PutRolePolicy grants
+privileged control of those roles' inline permissions; do not describe this as
+preventing privilege escalation by its trusted bootstrap holder. No full
+AdministratorAccess grant is required. The user's STS output confirms the new
+resolvane-role-setup local profile assumes the generated bootstrap SSO role in
+the intended account; exact identity/ARN is recorded privately. The new profile
+uses a SEPARATE session resolvane-mik, because the prior shared session resolvane
+was signed in as another user who lacked this assignment. --no-browser and
+--use-device-code plus a private browser window let the user select the intended
+identity. Do not conflate a CLI profile, SSO session, Identity Center user, and
+AWS account. The policy attachment/JSON itself has not been re-read from AWS;
+user reported entering it, and successful role/policy creation confirms needed
+write access worked. The user then confirmed a fresh testing No changes plan.
+Do not reapply the saved plan or repeat role creation/import.
+The original import checkpoint was 70; the three new managed resources bring the
+testing state total first to 73, then the upload policy to 74 (inferred from user
+apply/no-change verification, not a new
+remote-state inventory audit). No apply role exists yet.
+The user reported adding AWS_TERRAFORM_PLAN_ROLE_ARN to GitHub's testing
+environment. A first workflow is now added at .github/workflows/terraform-plan.yml:
+manual workflow_dispatch, master-only job, environment testing (matching current
+trust), contents:read/id-token:write, Terraform 1.17.1, OIDC plan-role credentials,
+expected-account check, fmt/init/validate/plan on the testing root, checked-in
+provider lock, and concurrency group terraform-testing-state. It does NOT apply,
+run on PRs, or access the bootstrap root for planning. It now saves testing.tfplan
+and uploads it to PRIVATE S3 rather than public GitHub artifact storage, because
+the GitHub connector confirmed this repository remains public. Plans can contain
+sensitive configuration/state even if CLI output is redacted.
+The key is plans/testing/<run-id>/<attempt>/<commit>/testing.tfplan. Upload uses
+AES256, expected-owner check, SHA256 checksum, and If-None-Match; absence of a
+VersionId fails the workflow. Only bucket/key/version/checksum/commit metadata is
+recorded in job outputs and the run summary. A future apply must use that EXACT
+version/checksum and source commit, not fetch the latest object. No apply/download
+job exists yet; plan retention/cleanup must be designed before production use.
+It requires AWS_REGION, AWS_TERRAFORM_PLAN_ROLE_ARN, and the NEW
+AWS_TERRAFORM_PLAN_BUCKET environment variable. The user confirmed adding the
+bucket variable with the existing state-storage bucket as its value.
+Local YAML parsing, actionlint 1.7.12, Terraform formatting, and Git whitespace
+checks passed. Upload-script smoke checks passed with a fake AWS executable for
+success, missing VersionId, and upload failure; no real upload was performed.
+Workflow execution is NOT verified yet; workflow_dispatch discovery requires
+the file on the default branch. The CI work is on infra/github-terraform-plan.
+After local commit/review/merge, user-trigger the first manual run and inspect
+its logs and the private S3 object/version. Do not describe that run as successful
+before seeing evidence. Do not repeat already-applied role/policy creation.
+CI's caller_arn output may differ from the locally recorded SSO identity; this
+does not imply an infrastructure resource change. PR plans and approved apply
+remain later steps. Use the same concurrency group for future testing applies.
+Preserve the daily infrastructure SSO role's application boundary restrictions.
 Keep deferred frontend caching before production creation.
 
 

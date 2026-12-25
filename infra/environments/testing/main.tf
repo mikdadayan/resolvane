@@ -27,8 +27,13 @@ module "iam" {
     Name = "github-actions-oidc"
   }
 
-  github_deploy_role_name            = "github-resolvane-testing-deploy"
-  github_deploy_subject              = "repo:mikdadayan@64751116/resolvane@1305791914:environment:testing"
+  github_deploy_role_name         = "github-resolvane-testing-deploy"
+  github_deploy_subject           = "repo:mikdadayan@64751116/resolvane@1305791914:environment:testing"
+  github_terraform_plan_role_name = "github-resolvane-testing-terraform-plan"
+  github_terraform_plan_subject   = "repo:mikdadayan@64751116/resolvane@1305791914:environment:testing"
+  # Match this root's backend.tf state key, with Terraform's .tflock suffix.
+  terraform_state_lock_arn           = "arn:aws:s3:::resolvane-terraform-state-808291452215/testing/terraform.tfstate.tflock"
+  terraform_plan_artifacts_arn       = "arn:aws:s3:::resolvane-terraform-state-808291452215/plans/testing/*"
   backend_repository_arn             = module.registry.backend_repository_arn
   backend_cluster_arn                = module.application.backend_cluster_arn
   backend_service_arn                = module.application.backend_service_arn

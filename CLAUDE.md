@@ -257,8 +257,16 @@ five settings (6 resources in bootstrap's own state). Both roots' state migratio
 to distinct S3 keys are complete as of 2026-12-25. Testing's subsequent
 plan proposed only a caller_arn output change after switching SSO profiles, with
 no AWS resource changes. Bootstrap's post-migration plan reported No changes.
-Both backends use native S3 locking. Terraform CI is the next learning step;
-its dedicated role and workflows have not been created. Do not repeat migrations.
+Both backends use native S3 locking. The user has now created the GitHub Terraform
+plan role, ReadOnlyAccess attachment, and inline lock policy through a reviewed
+saved plan: 3 added, 0 changed, 0 destroyed, followed by a user-confirmed No changes
+plan. A first manual master-only testing plan workflow is now written locally;
+it saves plans in private S3 with exact version/checksum references (the repository
+is public). Its narrowly scoped upload policy was applied and followed by a
+user-confirmed No changes plan; the plan-bucket environment variable is configured.
+No workflow run is verified.
+The apply role, PR automation, and apply workflow
+are not created. Do not repeat migrations. See infra/CLAUDE.md for the next step.
 
 The user is learning one concept/resource at a time. Explain each new file,
 keyword, chosen label, reference, and command before using it. Say whether an
