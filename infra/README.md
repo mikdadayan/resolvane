@@ -69,6 +69,31 @@ default branch before Run workflow is available; no successful Actions run has
 been confirmed. A caller_arn output difference is expected when switching from
 local SSO to the GitHub role.
 
+The agreed next order is to verify this manual plan/upload, then design and test
+an approved apply flow independently, then coordinate infrastructure with backend
+and frontend releases, and enable automatic triggers after those rules are agreed.
+The premature local PR/push triggers and extra preview trust were discarded at
+the user's request. The workflow remains manual-only; no preview environment is
+required. Separate deployment procedures may have explicit dependencies when a
+release needs both infrastructure and application changes. This does not mean
+running every procedure for every release. CI-role administration, state/artifact
+access, approval and application release permissions remain separate concerns.
+
+The first manual verification reached AWS successfully but failed validation:
+the testing dependency lock file lacked the Linux h1 checksum needed by the
+runner's cached AWS provider package. The local fix was generated with:
+
+```sh
+terraform providers lock -platform=darwin_arm64 -platform=linux_amd64 registry.terraform.io/hashicorp/aws
+```
+
+Run this from infra/environments/testing when updating its supported platforms.
+It verifies publisher packages and updates dependency checksums, not state or
+AWS infrastructure. AWS provider 6.74.0 and its version constraint are unchanged.
+Keep -lockfile=readonly in CI. The fix must reach master before a NEW manual run;
+rerunning an old workflow commit does not pick up a newer lock file. Plan/upload
+have not yet been verified successfully in GitHub.
+
 ```text
 infra/
 ├── bootstrap/           # State-storage bucket/settings; separate S3 state
