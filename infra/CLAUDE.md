@@ -87,14 +87,61 @@ bucket variable with the existing state-storage bucket as its value.
 Local YAML parsing, actionlint 1.7.12, Terraform formatting, and Git whitespace
 checks passed. Upload-script smoke checks passed with a fake AWS executable for
 success, missing VersionId, and upload failure; no real upload was performed.
-Workflow execution is NOT verified yet; workflow_dispatch discovery requires
-the file on the default branch. The CI work is on infra/github-terraform-plan.
-After local commit/review/merge, user-trigger the first manual run and inspect
-its logs and the private S3 object/version. Do not describe that run as successful
-before seeing evidence. Do not repeat already-applied role/policy creation.
+The original CI work was committed as d06f3d9 and merged by the user into master
+(a863b1a). Connector found original manual run 51815874535 cancelled. Following
+the user's request to start the agreed plan, the agent successfully requested a
+rerun of its existing plan-only job 160191319419. Attempt 2 failed at validation
+(new job 160218828638). Checkout, Terraform setup/fmt, variables, OIDC authentication,
+S3 backend initialization and signed provider installation all succeeded. Plan
+and upload were skipped. The error was a cached AWS 6.74.0 provider checksum
+mismatch with the checked-in lock file, which had only the Mac h1 checksum.
+The agent ran terraform providers lock -platform=darwin_arm64 -platform=linux_amd64
+registry.terraform.io/hashicorp/aws from the testing root. Both packages were
+reported signed by HashiCorp; only the official Linux h1 was added to testing's
+.terraform.lock.hcl. Provider version/constraints and all previous hashes remain.
+Do not disable -lockfile=readonly or checksum verification. No AWS/state changes
+were made by this lock command. The fix is LOCAL and not yet verified in GitHub.
+Next review/commit/merge this small platform-lock fix, then start a NEW manual
+run from the updated master (rerunning old a863b1a still uses the old lock file).
+Only after that plan/upload succeeds should apply-role design/implementation
+begin. No Terraform apply was run. Do not repeat applied role/policy creation.
 CI's caller_arn output may differ from the locally recorded SSO identity; this
 does not imply an infrastructure resource change. PR plans and approved apply
 remain later steps. Use the same concurrency group for future testing applies.
+
+## Agreed next phases after discarding premature automation
+
+The user explicitly asked to discard the recent automatic-trigger/preview work
+and follow this order. All seven uncommitted source/doc edits from that attempt
+were restored to HEAD. This removed the PR/push triggers, credential-free PR job,
+new preview-subject input and multi-subject trust policy. No preview-trust plan
+file existed locally. The committed manual workflow and applied 74-resource
+testing baseline are preserved. No automatic code or extra preview trust was
+pushed/applied by the agent, and no new preview environment was configured.
+The local branch was renamed infra/terraform-apply-workflow for the agreed phase.
+
+1. Verify the existing manual plan run (platform-lock fix first): OIDC identity, S3 backend/state lock,
+   Terraform validation/plan and private upload with exact S3 version/checksum.
+   The plan still cannot write state or change application infrastructure.
+2. Discuss the apply role's scope and approval model BEFORE writing code. Then
+   implement and test an independent approved apply flow: trusted master commit,
+   exact saved-plan version/checksum, matching Terraform/provider versions,
+   appropriate state writes/lock, stale-plan rejection and failure handling.
+   Keep administration of CI roles/trust under the bootstrap identity; do not
+   silently grant unrestricted IAM or allow the apply role to expand itself.
+3. Agree release coordination for infrastructure, backend AND frontend. Keep
+   procedures separate, with explicit ordering when a release needs several.
+   Prefer compatible additive infrastructure before new app behavior; remove
+   obsolete resources later. An infrastructure-only change must not blindly
+   deploy both applications. An app-only release must not require an unconditional
+   infrastructure apply. Decide how dependencies/readiness and changes are
+   recorded and checked, including the last successful release/apply baseline.
+   File changes alone cannot infer the semantic dependencies of a new feature.
+4. Define release version selection and exact-commit checks for current app
+   workflows, then implement coordination, and automate PR/master triggers last.
+   No new preview environments, trust conditions, triggers or application-release
+   behavior should be added before agreement. The user is learning the rationale;
+   do not replace discussion with spontaneous implementation.
 Preserve the daily infrastructure SSO role's application boundary restrictions.
 Keep deferred frontend caching before production creation.
 

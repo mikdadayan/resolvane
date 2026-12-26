@@ -268,6 +268,18 @@ No workflow run is verified.
 The apply role, PR automation, and apply workflow
 are not created. Do not repeat migrations. See infra/CLAUDE.md for the next step.
 
+Agreed delivery order: verify the existing manual GitHub plan and private upload;
+design/build/test approved Terraform apply independently; then agree and implement
+coordination with backend AND frontend releases; enable automatic triggers last.
+The user explicitly discarded the premature automatic PR/master-trigger edits and
+preview-role trust expansion. They were reverted, not pushed/applied. Do not
+reintroduce them or request the discarded trust apply/preview environment setup.
+Discuss architecture and permission scope before each new implementation phase.
+The first manual verification exposed a Linux provider-checksum mismatch after
+OIDC/S3 initialization succeeded. Testing's lock file now has Terraform-generated
+Mac/Linux checksums for the unchanged AWS 6.74.0 version. This local fix needs to
+reach master before a fresh manual workflow can verify plan/private upload.
+
 The user is learning one concept/resource at a time. Explain each new file,
 keyword, chosen label, reference, and command before using it. Say whether an
 operation changes local configuration, local state, or AWS. Do not generate the
