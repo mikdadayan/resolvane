@@ -17,29 +17,46 @@ module "configuration" {
 module "iam" {
   source = "../../modules/iam"
 
-  execution_role_name = "ECRresolvane-testing-task-execution"
-  account_id          = data.aws_caller_identity.current.account_id
-  region              = "eu-north-1"
-  backend_secret_arn  = module.configuration.backend_secret_arn
+  execution_role_name           = "ECRresolvane-testing-task-execution"
+  application_role_boundary_arn = "arn:aws:iam::808291452215:policy/ResolvaneApplicationRoleBoundary"
+  account_id                    = data.aws_caller_identity.current.account_id
+  region                        = "eu-north-1"
+  backend_secret_arn            = module.configuration.backend_secret_arn
+  backend_secret_name           = module.configuration.backend_secret_name
+  backend_log_group_name        = module.observability.backend_log_group_name
 
   github_oidc_thumbprints = ["ab9d0263244dd0326eb67015705a667e79cfe998"]
   github_oidc_tags = {
     Name = "github-actions-oidc"
   }
 
-  github_deploy_role_name         = "github-resolvane-testing-deploy"
-  github_deploy_subject           = "repo:mikdadayan@64751116/resolvane@1305791914:environment:testing"
-  github_terraform_plan_role_name = "github-resolvane-testing-terraform-plan"
-  github_terraform_plan_subject   = "repo:mikdadayan@64751116/resolvane@1305791914:environment:testing"
+  github_deploy_role_name          = "github-resolvane-testing-deploy"
+  github_deploy_subject            = "repo:mikdadayan@64751116/resolvane@1305791914:environment:testing"
+  github_terraform_plan_role_name  = "github-resolvane-testing-terraform-plan"
+  github_terraform_plan_subject    = "repo:mikdadayan@64751116/resolvane@1305791914:environment:testing"
+  github_terraform_apply_role_name = "github-resolvane-testing-terraform-apply"
+  github_terraform_apply_subject   = "repo:mikdadayan@64751116/resolvane@1305791914:environment:terraform-testing-apply"
   # Match this root's backend.tf state key, with Terraform's .tflock suffix.
-  terraform_state_lock_arn           = "arn:aws:s3:::resolvane-terraform-state-808291452215/testing/terraform.tfstate.tflock"
-  terraform_plan_artifacts_arn       = "arn:aws:s3:::resolvane-terraform-state-808291452215/plans/testing/*"
-  backend_repository_arn             = module.registry.backend_repository_arn
-  backend_cluster_arn                = module.application.backend_cluster_arn
-  backend_service_arn                = module.application.backend_service_arn
-  backend_task_definition_family_arn = module.application.backend_task_definition_family_arn
-  frontend_bucket_arn                = module.frontend.bucket_arn
-  frontend_distribution_arn          = module.frontend.distribution_arn
+  terraform_state_arn                 = "arn:aws:s3:::resolvane-terraform-state-808291452215/testing/terraform.tfstate"
+  terraform_state_lock_arn            = "arn:aws:s3:::resolvane-terraform-state-808291452215/testing/terraform.tfstate.tflock"
+  terraform_plan_artifacts_arn        = "arn:aws:s3:::resolvane-terraform-state-808291452215/plans/testing/*"
+  backend_repository_arn              = module.registry.backend_repository_arn
+  database_instance_arn               = module.database.instance_arn
+  database_subnet_group_arn           = module.database.subnet_group_arn
+  database_parameter_group_name       = module.database.parameter_group_name
+  database_option_group_name          = module.database.option_group_name
+  database_kms_key_arn                = module.database.kms_key_arn
+  backend_alb_name                    = module.load_balancing.backend_alb_name
+  backend_target_group_name           = module.load_balancing.backend_target_group_name
+  backend_cluster_arn                 = module.application.backend_cluster_arn
+  backend_service_arn                 = module.application.backend_service_arn
+  backend_task_definition_family_arn  = module.application.backend_task_definition_family_arn
+  frontend_bucket_arn                 = module.frontend.bucket_arn
+  cloudfront_distribution_arn         = module.frontend.distribution_arn
+  cloudfront_distribution_name_tag    = module.frontend.distribution_name_tag
+  cloudfront_origin_access_control_id = module.frontend.origin_access_control_id
+  cloudfront_function_arn             = module.frontend.function_arn
+  cloudfront_web_acl_name             = module.edge_security.web_acl_name
 }
 
 module "database" {

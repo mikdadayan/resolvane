@@ -249,8 +249,8 @@ read [infra/README.md](infra/README.md) for file structure and resource wiring.
 Adoption checkpoint recorded 2026-12-23: all 70 declared managed testing resources
 were imported, and the user confirmed a full no-change plan after the final GitHub
 deployment policy import. This is our declared scope, not a complete AWS-account
-inventory. Testing now uses shared S3 state and locking. Terraform CI and
-production infrastructure have not been configured.
+inventory. Testing now uses shared S3 state and locking. The manual CI plan is verified;
+production infrastructure and the GitHub apply workflow are not configured.
 
 Bootstrap update: the user created the separate state-storage bucket and its
 five settings (6 resources in bootstrap's own state). Both roots' state migrations
@@ -260,13 +260,23 @@ no AWS resource changes. Bootstrap's post-migration plan reported No changes.
 Both backends use native S3 locking. The user has now created the GitHub Terraform
 plan role, ReadOnlyAccess attachment, and inline lock policy through a reviewed
 saved plan: 3 added, 0 changed, 0 destroyed, followed by a user-confirmed No changes
-plan. A first manual master-only testing plan workflow is now written locally;
-it saves plans in private S3 with exact version/checksum references (the repository
+plan. The merged manual master-only testing plan workflow
+saves plans in private S3 with exact version/checksum references (the repository
 is public). Its narrowly scoped upload policy was applied and followed by a
 user-confirmed No changes plan; the plan-bucket environment variable is configured.
-No workflow run is verified.
-The apply role, PR automation, and apply workflow
-are not created. Do not repeat migrations. See infra/CLAUDE.md for the next step.
+Manual plan run 51991923936 succeeded on 2026-12-26 from merged master 673aa8a:
+OIDC, S3 backend initialization, validation, saved-plan generation and private
+S3 upload all passed. The plan proposed only a caller_arn output update, with
+no AWS resource changes. No apply ran.
+The user has since applied the separate GitHub apply role, read/state access,
+inline Network/Application/LoadBalancing/Database policies and five customer-managed
+FrontendStorage/CloudFront/WAF/Supporting/ApplicationIAM policies with attachments.
+The ECS execution role now declares the existing application boundary; its ARN
+was confirmed by user readback. Final local plan reported No changes. Expected
+testing count is 91 (inferred, not a fresh state audit), plus six bootstrap
+resources. No application code/release behavior changed. The GitHub apply
+workflow and PR automation do not exist yet. Do not repeat setup applies or
+migrations. See infra/CLAUDE.md for exact scopes, exceptions and next steps.
 
 Agreed delivery order: verify the existing manual GitHub plan and private upload;
 design/build/test approved Terraform apply independently; then agree and implement
@@ -277,8 +287,10 @@ reintroduce them or request the discarded trust apply/preview environment setup.
 Discuss architecture and permission scope before each new implementation phase.
 The first manual verification exposed a Linux provider-checksum mismatch after
 OIDC/S3 initialization succeeded. Testing's lock file now has Terraform-generated
-Mac/Linux checksums for the unchanged AWS 6.74.0 version. This local fix needs to
-reach master before a fresh manual workflow can verify plan/private upload.
+Mac/Linux checksums for the unchanged AWS 6.74.0 version. The fix was committed
+as b3ab145, merged into master 673aa8a, and verified by the successful fresh run.
+Next commit/merge the applied IAM declarations, verify a fresh manual CI plan,
+then discuss/build the GitHub apply workflow. Coordinate app releases afterward.
 
 The user is learning one concept/resource at a time. Explain each new file,
 keyword, chosen label, reference, and command before using it. Say whether an
