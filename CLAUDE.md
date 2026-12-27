@@ -275,9 +275,21 @@ The ECS execution role now declares the existing application boundary; its ARN
 was confirmed by user readback. Final local plan reported No changes. Expected
 testing count is 91 (inferred, not a fresh state audit), plus six bootstrap
 resources. No application code/release behavior changed. The GitHub apply
-workflow and PR automation do not exist yet. Do not repeat setup applies or
+workflow was not yet implemented at that IAM checkpoint; see the update below. Do not repeat setup applies or
 migrations. See infra/CLAUDE.md for exact scopes, exceptions and next steps.
 
+2026-12-28: IAM commit 0b4d4ec merged into master 54618e6; fresh GitHub plan run
+52160710082 succeeded through S3 upload with no resource changes. New branch
+ci/testing-terraform-apply contains the complete manual apply workflow, prepared for commit.
+The metadata-only review-plan job selects the matching successful plan. The
+protected apply job adds approval-gated OIDC, exact-version download/checksum/source
+checks, matching Terraform setup/init/validation, a tested private IAM plan guard,
+and execution of that same saved plan with state locking. No replanning, automatic
+retry or app rollout. Local checks passed. The user confirmed all three apply
+environment variables and reviewer/master-only/no-bypass rules; these are user
+confirmations, not independent API inspection. No live apply run is verified yet. See infra/CLAUDE.md for the exact
+checkpoint. Review/commit/merge and generate a fresh matching plan before live
+verification; do not run an apply on the user's behalf.
 Agreed delivery order: verify the existing manual GitHub plan and private upload;
 design/build/test approved Terraform apply independently; then agree and implement
 coordination with backend AND frontend releases; enable automatic triggers last.
@@ -289,8 +301,9 @@ The first manual verification exposed a Linux provider-checksum mismatch after
 OIDC/S3 initialization succeeded. Testing's lock file now has Terraform-generated
 Mac/Linux checksums for the unchanged AWS 6.74.0 version. The fix was committed
 as b3ab145, merged into master 673aa8a, and verified by the successful fresh run.
-Next commit/merge the applied IAM declarations, verify a fresh manual CI plan,
-then discuss/build the GitHub apply workflow. Coordinate app releases afterward.
+The IAM commit/merge and fresh plan verification are complete. Next merge the
+manual apply workflow, generate a fresh matching plan and verify approved apply.
+Coordinate app releases afterward.
 
 The user is learning one concept/resource at a time. Explain each new file,
 keyword, chosen label, reference, and command before using it. Say whether an

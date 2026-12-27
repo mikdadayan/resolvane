@@ -7,7 +7,60 @@ and authorization change in small steps. Discuss scope before implementing.
 The user runs AWS inspections, Terraform plans and reviewed saved-plan applies;
 agents edit local files and run local checks. Do not apply infrastructure for them.
 
-## Current checkpoint — 2026-12-27
+## Current checkpoint — 2026-12-28
+
+IAM commit 0b4d4ec was merged into master 54618e6. Fresh plan run 52160710082
+(job 161292728822) succeeded through private S3 upload; agent inspected the
+steps/logs. It proposed only caller_arn output change, no AWS resource changes.
+This completes the commit/merge/manual-plan checkpoint below. Current branch
+ci/testing-terraform-apply was created from freshly fetched master 54618e6.
+
+The separate manual apply workflow is now implemented LOCALLY at
+.github/workflows/terraform-apply.yml, prepared for commit and not verified live.
+It accepts a successful manual master plan run ID, exact S3 VersionId and base64
+SHA256 from that run's summary. The metadata-only review-plan job has no GitHub
+environment or AWS credentials. It checks repository, workflow, successful run,
+attempt and exact dispatch SHA, then derives the private S3 key. The protected
+apply job needs review-plan and uses environment terraform-testing-apply; its
+reviewer rules must pass before the runner starts or receives AWS credentials.
+Both workflows share terraform-testing-state concurrency without cancellation.
+
+After approval, apply rechecks live master, checks out the selected SHA without
+persisted Git credentials, assumes the existing apply role through OIDC, and
+downloads the exact S3 key AND VersionId with expected account/owner and checksum
+mode enabled. It validates nonempty/full length, version, local and S3 checksums,
+and commit/run/attempt metadata. Binary and response metadata stay on the runner;
+only identifiers/checksum/action counts are summarized. Version uses equals
+syntax to safely handle opaque IDs starting with a dash.
+
+Terraform 1.17.1 setup, init -input=false -lockfile=readonly -no-color and validate
+follow verification. The helper .github/scripts/check_terraform_apply_plan.py
+privately consumes terraform show -json through a pipe, without printing plan
+values. It rejects IAM changes outside declared bounded application roles,
+including CI identities, customer managed policies and OIDC administration. Such
+changes require the local setup identity. Unknown role targets fail closed.
+This is an early scope check, not a replacement for AWS permission evaluation.
+
+After another live master check, the job runs exactly:
+terraform apply -input=false -no-color -lock-timeout=5m testing.tfplan
+It does not generate a replacement plan or migrate state. Terraform locks shared
+state and rejects a plan whose recorded state has become stale. Failure may leave
+partial changes: inspect logs/state before creating a fresh plan; no automatic
+retry or application rollout. Saved-plan mode does not prompt for approval again;
+GitHub environment approval is the human gate.
+
+Local checks: YAML/static invariants, 17 mocked selection cases, 12 stubbed download
+fixtures (including corruption), 3 master-check fixtures and 14 IAM guard tests.
+Run helper tests with python3 -m unittest discover -s .github/scripts/tests -p
+"test_*.py". Python caches are ignored. No live workflow/OIDC/S3/apply execution
+or actionlint run yet. Environment variables AWS_TERRAFORM_APPLY_ROLE_ARN,
+AWS_REGION and AWS_TERRAFORM_PLAN_BUCKET must be set in terraform-testing-apply;
+testing environment variables do not carry over. The user confirmed these three
+variables and protection rules: required reviewer mikdadayan, self-review allowed,
+administrator bypass disabled, and master-only deployments. This is user-reported,
+not independent API inspection. After review/commit/merge, generate
+a fresh plan for the same master SHA before testing this workflow. Do not reuse
+old setup plans or dispatch an apply on the user's behalf.
 
 All planned testing Terraform apply permission groups have been applied locally
 by the user, followed by a reported No changes plan. The final group was
@@ -18,14 +71,12 @@ inferred from reviewed plans/user confirmations, not an independent remote-state
 or complete-account inventory audit. Bootstrap has six separately managed resources.
 No imports, state moves, migrations or applied saved plans should be repeated.
 
-The user requested a fresh branch from fetched master and a commit BEFORE any
-GitHub apply workflow work. Current branch: infra/testing-terraform-apply-permissions,
-based on master 673aa8a. Do not push without authorization. This change contains
-IAM role/policy setup, module wiring and context documentation, not application
-code or release-workflow changes. Backend/frontend releases are unnecessary.
-After merge, a fresh manual Terraform plan is useful CI verification; do not run
-an apply or reuse saved setup plans. Old master lacks the newly applied resource
-declarations, so a plan from it can propose their removal. Merge first.
+The earlier IAM branch infra/testing-terraform-apply-permissions was merged before
+this workflow work. Current branch is ci/testing-terraform-apply, based on master
+54618e6. The user authorized committing the workflow after confirming environment
+settings. Do not push or merge without authorization. Backend/frontend releases
+are unnecessary. After merge, generate a fresh matching plan; do not reuse setup
+plans. The user starts and approves the live apply.
 
 ## State, tooling and verified plan workflow
 
@@ -147,13 +198,15 @@ claim its named-role scope prevents escalation by that trusted administrator.
 
 ## Next phases
 
-1. Finish this commit/merge checkpoint, then a fresh manual plan CI verification.
+1. IAM commit/merge and fresh manual CI plan verification are complete (see current
+   checkpoint). Do not repeat role/policy setup.
 2. Discuss/build the separate manual apply workflow using terraform-testing-apply
    approval. Match trusted master source, exact saved plan/version/checksum and
    Terraform/provider versions; use state writes/lock, reject stale state and
    handle failure without automatic app rollout. Same concurrency group as plan.
-   No apply workflow exists yet, no apply OIDC test or infrastructure mutation by
-   this identity has been verified. Do not call it production-ready.
+   The complete manual workflow is prepared for commit; live verification
+   remains unfinished. No apply OIDC test or infrastructure mutation by this identity has
+   been verified. Do not call it production-ready.
 3. Agree infrastructure/backend/frontend coordination and last successful apply/
    release baselines. Independent workflows need explicit needs/readiness gates
    for dependent changes; compatible infra first, apps next, cleanup later.

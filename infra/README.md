@@ -113,14 +113,52 @@ greenfield readiness. AWS metadata/local checks are not live IAM simulation.
 
 ## Next delivery steps
 
-Commit/merge these already-applied declarations first, then verify a fresh manual
-plan from updated master. Old master omits the new resources already in shared
-state; do not apply old setup plans. No application releases are needed for this
-change. A manual plan remains useful CI validation and need not apply anything.
-Next implement/test approved apply separately, then agree backend/frontend release
-coordination and baselines, and only then automate triggers. Earlier automatic
-PR/master/preview-trust changes were discarded; do not reintroduce them without
-agreement. No new application triggers or GitHub apply workflow exist yet.
+IAM setup commit 0b4d4ec is now merged into master 54618e6. Fresh plan run
+52160710082 succeeded through private upload and proposed no resource changes
+(only caller_arn output). No app release or infrastructure apply was needed.
+
+The local draft [terraform-apply.yml](../.github/workflows/terraform-apply.yml)
+now defines the complete manual apply flow. It is prepared for commit and has not run
+against AWS. Supply the successful plan run ID, exact S3 object Version and base64
+SHA256 from its summary. The review-plan job checks GitHub metadata without an
+environment or AWS access. The apply job waits for terraform-testing-apply
+protection rules, rechecks master, checks out the matching source, authenticates
+through OIDC and downloads/verifies that exact private plan version.
+
+It installs Terraform 1.17.1, initializes with the committed provider lock file,
+and validates. A small [Python helper](../.github/scripts/check_terraform_apply_plan.py)
+checks the saved plan for IAM administration outside bounded application roles.
+CI identities, their policies and OIDC changes must use the local setup identity.
+The helper receives plan JSON privately and prints only action counts or blocked
+resource addresses. Its tests use no AWS access:
+
+```sh
+python3 -m unittest discover -s .github/scripts/tests -p 'test_*.py'
+```
+
+After another master check, execution uses the same verified binary:
+
+```sh
+terraform apply -input=false -no-color -lock-timeout=5m testing.tfplan
+```
+
+This waits up to five minutes for the shared-state lock. Terraform rejects a plan
+if the recorded state is stale. No replacement plan, automatic retry or application
+release is run. Failed applies may leave partial changes; inspect logs/state before
+creating a fresh plan. Local YAML checks, stubbed workflow fixtures and 14 helper
+tests passed; live authorization and execution remain to be verified.
+
+The apply environment needs its own AWS_TERRAFORM_APPLY_ROLE_ARN, AWS_REGION and
+AWS_TERRAFORM_PLAN_BUCKET variables; testing values are not inherited. The user
+confirmed those variables and required reviewer mikdadayan, self-review allowed,
+administrator bypass disabled and master-only deployments. This is user-reported,
+not independently inspected through the API. Review and commit/merge this workflow
+before generating a fresh plan for the matching master SHA and testing approval.
+No backend/frontend release is needed for this workflow change.
+
+After manual apply is verified, agree backend/frontend coordination and baselines,
+then automate triggers. Earlier automatic PR/master/preview-trust changes were
+discarded; do not reintroduce them without agreement.
 
 ```text
 infra/
