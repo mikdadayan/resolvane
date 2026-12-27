@@ -2,6 +2,7 @@ resource "aws_iam_role" "task_execution" {
   name                 = var.execution_role_name
   path                 = "/"
   max_session_duration = 3600
+  permissions_boundary = var.application_role_boundary_arn
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"

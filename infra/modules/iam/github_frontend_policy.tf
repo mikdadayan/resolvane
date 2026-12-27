@@ -28,7 +28,7 @@ resource "aws_iam_role_policy" "github_frontend_deploy" {
           "cloudfront:CreateInvalidation",
           "cloudfront:GetInvalidation",
         ]
-        Resource = var.frontend_distribution_arn
+        Resource = var.cloudfront_distribution_arn
       },
     ]
   })

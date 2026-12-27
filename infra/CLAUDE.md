@@ -1,152 +1,172 @@
 # Terraform agent context
 
-Read the root `CLAUDE.md` and `infra/README.md` before changing Terraform. Infrastructure is being brought
-under Terraform gradually by importing existing testing resources. Preserve
-existing AWS settings during import and restructuring; propose improvements as
-separate changes. Do not treat an import as permission to recreate resources.
+Read the root `CLAUDE.md` and `infra/README.md` before changing Terraform. Preserve
+existing AWS settings during adoption; improvements require separately reviewed
+changes. The user is learning: explain each new file, keyword, reference, command
+and authorization change in small steps. Discuss scope before implementing.
+The user runs AWS inspections, Terraform plans and reviewed saved-plan applies;
+agents edit local files and run local checks. Do not apply infrastructure for them.
 
-Adoption checkpoint: all 70 original declared managed resources were imported into
-testing state, with no missing declarations or pending imports in that scope.
-The user confirmed a full no-change plan after the final GitHub frontend policy
-import. This is a declaration/state audit, not proof every AWS account resource
-has been discovered. State and private inventory are confirmed ignored by Git.
-Testing has migrated to S3 state with native locking. Its post-migration plan
-completed with no AWS resource changes and only the caller_arn output changing
-from ReadOnlyAccess to ResolvaneTestingInfrastructure; no apply was requested.
-Bootstrap's six-resource state has also migrated to S3; the user confirmed its
-post-migration plan reported No changes. Local backend metadata confirms both
-roots use S3 with distinct keys and native locking. Do not repeat migrations.
-The user applied the reviewed saved plan using resolvane-role-setup and reported
-3 added, 0 changed, 0 destroyed. The GitHub plan role in
-modules/iam/github_terraform_plan_role.tf now exists in AWS. It reuses the
-existing GitHub provider and the same exact testing-environment subject as the
-deployment role, supplied through independent plan-role inputs in testing/main.tf.
-Its permission declarations are now in github_terraform_plan_policies.tf:
-an attachment of AWS-managed ReadOnlyAccess plus an inline policy granting
-GetObject/PutObject/DeleteObject on ONLY testing's exact .tflock object. The
-root supplies terraform_state_lock_arn, which must match backend.tf's key plus
-.tflock. ReadOnlyAccess supplies infrastructure/state reads; it is account-wide,
-not limited to this app, and includes reads of other S3 objects. Do not describe
-it as bootstrap-state read isolation. No state writes or application-resource
-write permissions are added to application resources/state. The additional
-inline policy StoreTestingTerraformPlans is declared as
-aws_iam_role_policy.github_terraform_plan_artifacts, allowing only PutObject on
-plans/testing/* in the existing private state bucket. This is separate from lock
-permissions. The user reviewed the saved plan's one addition, confirmed completion
-of the apply step and a subsequent fresh No changes plan. The expected applied
-testing count is now 74; no new SSO grant was needed. No apply role has been added.
-The user reviewed the three expected IAM additions; the agent read the saved
-plan's action summary and confirmed only those three creates plus caller_arn
-output update. The user then applied terraform-role-setup.tfplan successfully.
-An earlier No changes report was from another working directory.
-The user supplied the current SSO inline policy: creation/management is restricted
-to role/resolvane/* with ResolvaneApplicationRoleBoundary, so it cannot create
-these unbounded GitHub roles at /. Preserve those existing restrictions.
-The user configured a SEPARATE Identity Center custom permission set named
-ResolvaneTerraformBootstrap through the delegated administration console and
-assigned it to the intended setup user. Prepared inline JSON is in the private handover and temporary
-/tmp/resolvane-terraform-bootstrap-inline-policy.json. Its writes are scoped to
-the two exact proposed Terraform CI role ARNs, testing state, and testing lock;
-managed-policy attachments are limited to ReadOnlyAccess. PutRolePolicy grants
-privileged control of those roles' inline permissions; do not describe this as
-preventing privilege escalation by its trusted bootstrap holder. No full
-AdministratorAccess grant is required. The user's STS output confirms the new
-resolvane-role-setup local profile assumes the generated bootstrap SSO role in
-the intended account; exact identity/ARN is recorded privately. The new profile
-uses a SEPARATE session resolvane-mik, because the prior shared session resolvane
-was signed in as another user who lacked this assignment. --no-browser and
---use-device-code plus a private browser window let the user select the intended
-identity. Do not conflate a CLI profile, SSO session, Identity Center user, and
-AWS account. The policy attachment/JSON itself has not been re-read from AWS;
-user reported entering it, and successful role/policy creation confirms needed
-write access worked. The user then confirmed a fresh testing No changes plan.
-Do not reapply the saved plan or repeat role creation/import.
-The original import checkpoint was 70; the three new managed resources bring the
-testing state total first to 73, then the upload policy to 74 (inferred from user
-apply/no-change verification, not a new
-remote-state inventory audit). No apply role exists yet.
-The user reported adding AWS_TERRAFORM_PLAN_ROLE_ARN to GitHub's testing
-environment. A first workflow is now added at .github/workflows/terraform-plan.yml:
-manual workflow_dispatch, master-only job, environment testing (matching current
-trust), contents:read/id-token:write, Terraform 1.17.1, OIDC plan-role credentials,
-expected-account check, fmt/init/validate/plan on the testing root, checked-in
-provider lock, and concurrency group terraform-testing-state. It does NOT apply,
-run on PRs, or access the bootstrap root for planning. It now saves testing.tfplan
-and uploads it to PRIVATE S3 rather than public GitHub artifact storage, because
-the GitHub connector confirmed this repository remains public. Plans can contain
-sensitive configuration/state even if CLI output is redacted.
-The key is plans/testing/<run-id>/<attempt>/<commit>/testing.tfplan. Upload uses
-AES256, expected-owner check, SHA256 checksum, and If-None-Match; absence of a
-VersionId fails the workflow. Only bucket/key/version/checksum/commit metadata is
-recorded in job outputs and the run summary. A future apply must use that EXACT
-version/checksum and source commit, not fetch the latest object. No apply/download
-job exists yet; plan retention/cleanup must be designed before production use.
-It requires AWS_REGION, AWS_TERRAFORM_PLAN_ROLE_ARN, and the NEW
-AWS_TERRAFORM_PLAN_BUCKET environment variable. The user confirmed adding the
-bucket variable with the existing state-storage bucket as its value.
-Local YAML parsing, actionlint 1.7.12, Terraform formatting, and Git whitespace
-checks passed. Upload-script smoke checks passed with a fake AWS executable for
-success, missing VersionId, and upload failure; no real upload was performed.
-The original CI work was committed as d06f3d9 and merged by the user into master
-(a863b1a). Connector found original manual run 51815874535 cancelled. Following
-the user's request to start the agreed plan, the agent successfully requested a
-rerun of its existing plan-only job 160191319419. Attempt 2 failed at validation
-(new job 160218828638). Checkout, Terraform setup/fmt, variables, OIDC authentication,
-S3 backend initialization and signed provider installation all succeeded. Plan
-and upload were skipped. The error was a cached AWS 6.74.0 provider checksum
-mismatch with the checked-in lock file, which had only the Mac h1 checksum.
-The agent ran terraform providers lock -platform=darwin_arm64 -platform=linux_amd64
-registry.terraform.io/hashicorp/aws from the testing root. Both packages were
-reported signed by HashiCorp; only the official Linux h1 was added to testing's
-.terraform.lock.hcl. Provider version/constraints and all previous hashes remain.
-Do not disable -lockfile=readonly or checksum verification. No AWS/state changes
-were made by this lock command. The fix is LOCAL and not yet verified in GitHub.
-Next review/commit/merge this small platform-lock fix, then start a NEW manual
-run from the updated master (rerunning old a863b1a still uses the old lock file).
-Only after that plan/upload succeeds should apply-role design/implementation
-begin. No Terraform apply was run. Do not repeat applied role/policy creation.
-CI's caller_arn output may differ from the locally recorded SSO identity; this
-does not imply an infrastructure resource change. PR plans and approved apply
-remain later steps. Use the same concurrency group for future testing applies.
+## Current checkpoint — 2026-12-27
 
-## Agreed next phases after discarding premature automation
+All planned testing Terraform apply permission groups have been applied locally
+by the user, followed by a reported No changes plan. The final group was
+ResolvaneTestingTerraformApplicationIAM and its role attachment. The original
+adoption count was 70, the plan-role additions brought it to 74, and the apply
+identity adds 17 managed resources: expected testing count 91. These counts are
+inferred from reviewed plans/user confirmations, not an independent remote-state
+or complete-account inventory audit. Bootstrap has six separately managed resources.
+No imports, state moves, migrations or applied saved plans should be repeated.
 
-The user explicitly asked to discard the recent automatic-trigger/preview work
-and follow this order. All seven uncommitted source/doc edits from that attempt
-were restored to HEAD. This removed the PR/push triggers, credential-free PR job,
-new preview-subject input and multi-subject trust policy. No preview-trust plan
-file existed locally. The committed manual workflow and applied 74-resource
-testing baseline are preserved. No automatic code or extra preview trust was
-pushed/applied by the agent, and no new preview environment was configured.
-The local branch was renamed infra/terraform-apply-workflow for the agreed phase.
+The user requested a fresh branch from fetched master and a commit BEFORE any
+GitHub apply workflow work. Current branch: infra/testing-terraform-apply-permissions,
+based on master 673aa8a. Do not push without authorization. This change contains
+IAM role/policy setup, module wiring and context documentation, not application
+code or release-workflow changes. Backend/frontend releases are unnecessary.
+After merge, a fresh manual Terraform plan is useful CI verification; do not run
+an apply or reuse saved setup plans. Old master lacks the newly applied resource
+declarations, so a plan from it can propose their removal. Merge first.
 
-1. Verify the existing manual plan run (platform-lock fix first): OIDC identity, S3 backend/state lock,
-   Terraform validation/plan and private upload with exact S3 version/checksum.
-   The plan still cannot write state or change application infrastructure.
-2. Discuss the apply role's scope and approval model BEFORE writing code. Then
-   implement and test an independent approved apply flow: trusted master commit,
-   exact saved-plan version/checksum, matching Terraform/provider versions,
-   appropriate state writes/lock, stale-plan rejection and failure handling.
-   Keep administration of CI roles/trust under the bootstrap identity; do not
-   silently grant unrestricted IAM or allow the apply role to expand itself.
-3. Agree release coordination for infrastructure, backend AND frontend. Keep
-   procedures separate, with explicit ordering when a release needs several.
-   Prefer compatible additive infrastructure before new app behavior; remove
-   obsolete resources later. An infrastructure-only change must not blindly
-   deploy both applications. An app-only release must not require an unconditional
-   infrastructure apply. Decide how dependencies/readiness and changes are
-   recorded and checked, including the last successful release/apply baseline.
-   File changes alone cannot infer the semantic dependencies of a new feature.
-4. Define release version selection and exact-commit checks for current app
-   workflows, then implement coordination, and automate PR/master triggers last.
-   No new preview environments, trust conditions, triggers or application-release
-   behavior should be added before agreement. The user is learning the rationale;
-   do not replace discussion with spontaneous implementation.
-Preserve the daily infrastructure SSO role's application boundary restrictions.
-Keep deferred frontend caching before production creation.
+## State, tooling and verified plan workflow
 
+- Testing and bootstrap both use the existing private S3 state bucket, distinct
+  testing/terraform.tfstate and bootstrap/terraform.tfstate keys and native .tflock
+  objects. Both migrations are complete. Remote state is authoritative; local
+  .terraform/terraform.tfstate is backend metadata, not active infrastructure state.
+- Terraform 1.17.1; AWS provider 6.74.0 (~>6.0). Keep these versions and CI's
+  -lockfile=readonly. The Mac/Linux checksum fix is already merged and verified.
+- Manual plan run 51991923936, job 160751936612, master 673aa8a, succeeded on
+  2026-12-26: OIDC, backend init, validation, plan and private S3 upload. Only
+  caller_arn output changed; no AWS resource changes were proposed or applied.
+- .github/workflows/terraform-plan.yml is workflow_dispatch only, master-only,
+  environment testing, concurrency terraform-testing-state. It never applies.
+- Private plan key: plans/testing/<run-id>/<attempt>/<commit>/testing.tfplan.
+  Summary records bucket/key/exact VersionId/SHA256 checksum/source commit. Upload
+  uses expected owner, SSE-S3, checksum and If-None-Match, and fails without a
+  VersionId. Binary plans/state must not become public GitHub artifacts: repo is
+  public. Future apply must verify exact version/checksum/commit, not latest object.
 
-## Resume here
+## Apply identity and permission scope
+
+The role github-resolvane-testing-terraform-apply exists. Its OIDC trust reuses
+GitHub's provider and the exact repository-ID-qualified subject ending
+:environment:terraform-testing-apply. This is a SEPARATE GitHub environment from
+plan/application testing. An environment subject is not a workflow-file identity.
+The user configured the environment and acknowledged required reviewer self,
+Prevent self-review unchecked, admin bypass disabled and master-only branches.
+Only the earlier screenshot was independently seen (it initially had bypass/no
+branch restriction); recheck final protections before enabling the apply job.
+A manually started workflow and required-reviewer job approval are distinct.
+
+The apply role attaches AWS ReadOnlyAccess (account-wide reads, including other
+state objects; do not claim read isolation). Five inline policy groups:
+
+| File suffix after github_terraform_apply_ | Scope |
+|---|---|
+| policies.tf | ReadOnlyAccess attachment and exact testing state Get/Put, lock Get/Put/Delete |
+| network_policy.tf | 37 explicit networking actions; nine network resource types across account/eu-north-1, not only our VPC; no instance APIs |
+| application_policy.tf | Named ECS cluster/service/task-family registration/tags; PassRole only existing execution role to ecs-tasks.amazonaws.com |
+| load_balancing_policy.tf | Named ALB/listeners/target group, generated-suffix wildcards, eu-north-1 |
+| database_policy.tf | Named DB/subnet-group CRUD/tags, referenced default groups, exact-key CreateGrant only via RDS and GrantIsForAWSResource |
+
+Five customer-managed policies plus attachments (files in modules/iam):
+
+| File suffix | Policy name after ResolvaneTestingTerraform |
+|---|---|
+| frontend_storage_policy.tf | FrontendStorage: exact frontend S3 bucket configuration, no object-upload/delete APIs |
+| cloudfront_policy.tf | CloudFront: shared frontend delivery AND backend routing, OAC and SPA function |
+| waf_policy.tf | WAF: named global ACL pattern, us-east-1 only |
+| supporting_policy.tf | Supporting: named ECR configuration, backend log group and named secret configuration |
+| application_iam_policy.tf | ApplicationIAM: bounded application roles; explicit CI/boundary protections |
+
+No AWS AdministratorAccess. Existing module outputs pass ARNs/names through the
+testing root to IAM inputs; no manual resource-ID duplication is required there.
+cloudfront_* IAM inputs reflect shared distribution ownership; the existing app
+release invalidation policy's rendered permissions are unchanged by that rename.
+CloudFront resources remain in the existing frontend module: no module/state
+restructure or actual routing/caching/function-code change was made.
+
+Important scope/ownership limits:
+- Network permission scope covers matching types throughout the account/Region;
+  imported tags are inconsistent. Do not describe this as per-VPC isolation.
+- CloudFront creation APIs require Resource=*; distribution creation requires its
+  existing Name request tag, while function/OAC creation cannot be name-limited.
+  Existing-resource updates/deletions remain scoped. Grants do not automatically
+  cover every new generated resource ID or greenfield deployment requirement.
+- DeregisterTaskDefinition requires unscoped access and is intentionally omitted;
+  imported task baseline has prevent_destroy. Releases own deployed revisions;
+  ECS owns runtime target registrations. Review lifecycle/permissions together
+  before changing the baseline. Existing ECS/ELB service-linked roles are assumed.
+- Secrets Manager UpdateSecret/CreateSecret can write values even though Terraform
+  declares metadata only. Do not call that grant a field-level metadata boundary.
+  No actual secret values are read/stored and no secret-value read API was added.
+- No KMS key administration or default DB group administration. Existing key
+  policy must also authorize RDS; it was not changed. DB password provisioning,
+  final snapshot/update timing and other import exceptions remain unresolved for
+  fresh/production deployment. IAM permissions alone do not fix those issues.
+- Measured inline aggregate 6411 characters (<10240); managed documents measured
+  FrontendStorage 473, CloudFront 1501, WAF 376, Supporting 1316, ApplicationIAM
+  2233 (<6144 each), using testing identifiers in isolated Terraform expressions.
+  AWS service authorization metadata checked action names/resource/condition
+  support; no live IAM simulation or application rollout verified these grants.
+
+## Application boundary and administrative ownership
+
+ResolvaneApplicationRoleBoundary is an existing externally administered policy.
+The user inspected v1: ECR token (*), backend image pulls, backend log writes and
+one backend secret read. It is not the apply role's boundary. The user confirmed
+it attached to ECRresolvane-testing-task-execution via get-role readback after a
+reviewed one-update Terraform apply. task_execution_role.tf now declares it.
+This narrows the execution role's effective permissions; no runtime rollout was
+performed. Future app services need a reviewed boundary update by an administrator.
+
+ApplicationIAM permits CreateRole/PutRolePermissionsBoundary only with this cap
+on the exact execution role and role/resolvane/*. Policy/trust/update/delete
+operations require iam:PermissionsBoundary equality. Tag/UntagRole are separately
+scoped because that condition is unsupported there. Boundary deletion/replacement
+is explicitly denied. Deny NotAction iam:Get*/iam:List* protects existing GitHub
+roles, OIDC provider, boundary and policy/ResolvaneTestingTerraform*. The apply
+identity cannot administer its own CI role/policies. Existing PassRole remains
+only the execution role; new app role handoffs require separate review. No IAM
+user/group, service-linked-role or standalone application-policy CRUD is granted.
+
+Local resolvane-role-setup selects the ResolvaneTerraformBootstrap Identity Center
+permission set and resolvane-mik session. Existing resolvane-infrastructure and
+resolvane-readonly are separate purposes; do not broaden their permissions.
+The original shared resolvane SSO session was another user, so do not accidentally
+reuse it when the setup assignment belongs to the intended setup identity.
+Setup permission-set changes were manual (not Terraform-managed). Its ReadOnlyAccess
+plus inline grants allow named CI role management, exact state/lock writes,
+ReadOnlyAccess attachments, CRUD/version/tag administration of the five EXACT
+managed policies above and attachment only to apply, plus setting only the
+existing boundary on the exact execution role. No full AdministratorAccess.
+Prepared JSON: /tmp/resolvane-terraform-bootstrap-managed-policy-setup.json; temp
+files may disappear. Console provisioning was user-reported, not independently
+read. The setup identity is privileged: it can change CI permissions, so do not
+claim its named-role scope prevents escalation by that trusted administrator.
+
+## Next phases
+
+1. Finish this commit/merge checkpoint, then a fresh manual plan CI verification.
+2. Discuss/build the separate manual apply workflow using terraform-testing-apply
+   approval. Match trusted master source, exact saved plan/version/checksum and
+   Terraform/provider versions; use state writes/lock, reject stale state and
+   handle failure without automatic app rollout. Same concurrency group as plan.
+   No apply workflow exists yet, no apply OIDC test or infrastructure mutation by
+   this identity has been verified. Do not call it production-ready.
+3. Agree infrastructure/backend/frontend coordination and last successful apply/
+   release baselines. Independent workflows need explicit needs/readiness gates
+   for dependent changes; compatible infra first, apps next, cleanup later.
+   Code-only releases must not unconditionally apply Terraform; infra-only changes
+   must not blindly deploy both apps. Existing release version inputs remain.
+4. Automate PR/master triggers LAST. Earlier premature auto triggers/preview trust
+   were discarded at user request. Do not restore them or introduce environments
+   without discussion. Deferred frontend caching must be fixed before production.
+
+The dated reference below explains original imports and resource ownership. Its
+old pending setup/migration text is historical; the current checkpoint above wins.
+
+## Historical adoption reference (2026-12-23)
 
 Checkpoint recorded 2026-12-23: existing testing infrastructure has been adopted,
 not newly provisioned. Terraform CLI is 1.17.1; the AWS provider is locked to

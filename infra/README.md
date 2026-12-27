@@ -1,98 +1,126 @@
 # Terraform infrastructure
 
-AI agents must also read [CLAUDE.md](CLAUDE.md) in this directory for the current
-resume point, teaching approach, adoption exceptions, and deferred decisions.
+AI agents must also read [CLAUDE.md](CLAUDE.md) for the current checkpoint,
+teaching approach, authorization decisions and import exceptions.
 
-Run Terraform from `infra/environments/testing`. This directory is the root
-configuration: it selects modules and owns the provider configuration, dependency
-lock file, and state.
+Run Terraform from `infra/environments/testing` for application infrastructure or
+`infra/bootstrap` for state-storage administration. They have independent remote
+states in the same private S3 bucket at testing/terraform.tfstate and
+bootstrap/terraform.tfstate, with separate native lock objects. Both migrations
+are complete. State, plans, caches and private inventory remain ignored by Git.
+See [bootstrap/README.md](bootstrap/README.md). Do not repeat imports/migrations.
 
-State-storage preparation now has a separate root at `infra/bootstrap`; run its
-commands from that directory. The user created its bucket, versioning,
-public-access block, default SSE-S3 encryption, ownership controls, and HTTPS
-client restriction: 6 resources are recorded in bootstrap's separate state.
-The user confirmed a fresh no-change bootstrap plan. Testing's state has migrated
-to S3 with native locking; its subsequent plan proposed no AWS resource changes,
-only a caller_arn output change after switching SSO profiles. Bootstrap's state
-has also migrated, using bootstrap/terraform.tfstate; the user confirmed its
-post-migration No changes plan. Both roots now use S3/native locking.
-See [bootstrap/README.md](bootstrap/README.md).
+## Current checkpoint
 
-Current checkpoint: all 70 declared managed resources are recorded in testing's
-state (now migrated to S3), with no declared resources missing from state and no managed state
-entries lacking a declaration. The user confirmed a full no-change plan after
-the last GitHub deployment policy import. This checks our declared scope; it is
-not a full inventory of every resource in the AWS account. State and private AWS
-inventory remain ignored by Git. Testing state/locking is active; Terraform CI
-is future work. The next learning step is dedicated Terraform CI authentication
-and reviewed plan/apply workflows, separate from application deployment.
+The original 70 testing resources were adopted, not recreated. The plan identity
+added four managed resources and the apply identity adds 17, for an expected 91
+in testing, plus six in bootstrap's independent state. The user applied each
+reviewed saved setup plan locally and confirmed No changes after the final
+application-IAM group. Counts are inferred from declarations/user confirmations,
+not a complete AWS inventory or fresh remote-state audit.
 
-The first CI addition is modules/iam/github_terraform_plan_role.tf: a plan role
-with a GitHub OIDC trust policy, now created in AWS. Testing/main.tf supplies
-its name and exact subject separately from the existing deploy-role inputs.
-The current subject matches the same testing GitHub environment (including the
-repository's immutable owner/repository IDs). Its permission file attaches the
-AWS-managed ReadOnlyAccess policy and adds an inline policy granting
-GetObject/PutObject/DeleteObject on testing's exact S3 .tflock object. The managed
-policy provides account-wide reads, including state. The applied inline policy
-allows lock writes/deletion. The additional inline policy StoreTestingTerraformPlans
-allows PutObject only under plans/testing/* for saved private plans; it grants
-no state writes. This is not isolation from reading bootstrap state.
-The lock ARN supplied by main.tf must match backend.tf's state key plus .tflock.
-The user applied the reviewed saved plan using resolvane-role-setup and reported
-3 added, 0 changed, 0 destroyed: role, managed-policy attachment, and inline policy.
-The original 70-resource adoption checkpoint predates these three additions;
-the initial testing total became 73. The user then reviewed/applied the additional
-artifact-storage policy and confirmed a fresh No changes plan. The expected
-applied testing total is now 74; this is not a new remote-state inventory audit.
-No apply role is added at this step. Trust uses the same web-identity mechanism as the
-console wizard; Terraform expresses it as assume_role_policy JSON.
+This prepares GitHub apply authorization; it does not implement the apply workflow.
+Application code, release workflows, service sizing, routes, caching and WAF
+behavior have not changed. The existing ECS execution role now has the application
+permissions boundary declared and attached, confirmed by user-provided readback.
 
-The first Terraform workflow is .github/workflows/terraform-plan.yml. It is a
-manual testing plan from master, using the testing GitHub environment and its
-AWS_TERRAFORM_PLAN_ROLE_ARN/AWS_REGION/AWS_TERRAFORM_PLAN_BUCKET variables. The
-user reported adding both the role ARN and plan-bucket variables.
-Use the existing private state-storage bucket as its value. It checks formatting,
-installs Terraform 1.17.1, assumes the
-plan role with OIDC, initializes the existing S3 backend with the committed
-provider lock, validates, displays a plan, saves testing.tfplan, and uploads that
-binary to plans/testing/<run-id>/<attempt>/<commit>/testing.tfplan in private S3.
-It records the exact S3 version, SHA256 checksum, key/bucket and source commit in
-job outputs and the run summary. Existing-key uploads are rejected and a missing
-version fails the job. No binary/state is uploaded as a GitHub artifact: this
-repository is public, and saved plans can contain sensitive information. The
-future apply must retrieve the exact recorded version and verify checksum/commit.
-Plan retention/cleanup is still a production design task. The workflow never
-applies. Concurrency and S3 locking protect the testing state. PR
-automation and reviewed apply are not implemented yet. The YAML must reach the
-default branch before Run workflow is available; no successful Actions run has
-been confirmed. A caller_arn output difference is expected when switching from
-local SSO to the GitHub role.
+## Plan workflow
 
-The agreed next order is to verify this manual plan/upload, then design and test
-an approved apply flow independently, then coordinate infrastructure with backend
-and frontend releases, and enable automatic triggers after those rules are agreed.
-The premature local PR/push triggers and extra preview trust were discarded at
-the user's request. The workflow remains manual-only; no preview environment is
-required. Separate deployment procedures may have explicit dependencies when a
-release needs both infrastructure and application changes. This does not mean
-running every procedure for every release. CI-role administration, state/artifact
-access, approval and application release permissions remain separate concerns.
+[terraform-plan.yml](../.github/workflows/terraform-plan.yml) is manually started
+from master, uses GitHub environment testing and OIDC, reads shared state/current
+AWS resources, and saves a binary plan in PRIVATE S3. It never applies. Environment
+variables are AWS_REGION, AWS_TERRAFORM_PLAN_ROLE_ARN and AWS_TERRAFORM_PLAN_BUCKET.
+The bucket is the existing private state-storage bucket; plans use a separate
+plans/testing/<run-id>/<attempt>/<commit>/testing.tfplan prefix. Outputs/summary
+record the exact object VersionId, SHA256 checksum and source commit. Upload
+checks expected owner, SSE-S3, checksum, non-overwrite and returned VersionId.
 
-The first manual verification reached AWS successfully but failed validation:
-the testing dependency lock file lacked the Linux h1 checksum needed by the
-runner's cached AWS provider package. The local fix was generated with:
+The repository is public: binary plans may contain sensitive state/configuration
+and must not be GitHub artifacts or committed files. Future apply must download
+the exact version, verify checksum/commit and reject stale plans. Retention is
+still to be designed before production. Backend storage does not upload plans;
+the workflow has a separate upload step.
+
+Manual run 51991923936 from master 673aa8a succeeded on 2026-12-26 through upload.
+It proposed only a caller_arn output change, not resource changes. A Linux provider
+checksum failure was corrected earlier; Terraform 1.17.1 and AWS provider 6.74.0
+(~>6.0) remain unchanged. Keep CI -lockfile=readonly. To explicitly populate the
+supported-platform hashes when needed, from testing run:
 
 ```sh
 terraform providers lock -platform=darwin_arm64 -platform=linux_amd64 registry.terraform.io/hashicorp/aws
 ```
 
-Run this from infra/environments/testing when updating its supported platforms.
-It verifies publisher packages and updates dependency checksums, not state or
-AWS infrastructure. AWS provider 6.74.0 and its version constraint are unchanged.
-Keep -lockfile=readonly in CI. The fix must reach master before a NEW manual run;
-rerunning an old workflow commit does not pick up a newer lock file. Plan/upload
-have not yet been verified successfully in GitHub.
+This updates dependency fingerprints, not AWS resources/state. The lock file is
+committed; Terraform selects the platform package automatically. Rerunning an old
+workflow commit does not pick up a later fix.
+
+## Apply role and permission groups
+
+The created apply role trusts the same GitHub OIDC provider but a separate
+terraform-testing-apply GitHub environment. Plan/application jobs still use
+testing. The apply environment is intended to require the sole maintainer's
+approval (Prevent self-review disabled), restrict master, and disable admin bypass.
+User reported configuration; confirm final rules before activating apply.
+workflow_dispatch starts a workflow; environment reviewers approve a job; needs
+orders dependent jobs. These mechanisms serve different purposes.
+
+| Permission group | Responsibility and limits |
+|---|---|
+| AWS ReadOnlyAccess | Account-wide inspection, including state/plan reads; not isolated to this app |
+| State/lock | Exact testing state Get/Put and lock Get/Put/Delete; no state deletion/bootstrap writes |
+| Network | Explicit networking APIs/resource types in this account/eu-north-1; broader than one VPC |
+| Application | Named ECS cluster/service/task family and scoped execution-role PassRole |
+| Load balancing | Named ALB, listeners and backend target group |
+| Database | Named DB/subnet group and restricted RDS use of existing KMS key |
+| FrontendStorage | Frontend S3 bucket settings, separate from release uploads |
+| CloudFront | Shared frontend delivery AND backend routing, OAC and SPA function |
+| WAF | Named CloudFront-scoped global ACL in us-east-1 |
+| Supporting | Named ECR configuration, log-group retention/tags and secret configuration |
+| ApplicationIAM | Bounded application-role management with automation/boundary protections |
+
+State/Network/Application/LoadBalancing/Database are inline policies (measured
+6411 combined characters, below 10240). The remaining five are customer-managed
+policies with the ResolvaneTestingTerraform prefix: FrontendStorage, CloudFront,
+WAF, Supporting and ApplicationIAM, each with its own Terraform attachment. Their
+measured sizes are 473/1501/376/1316/2233, below 6144 each. Both forms are
+Terraform-managed; customer-managed means defined by us rather than AWS.
+
+Outputs expose ARNs/names from resource modules; testing/main.tf passes them to
+IAM inputs. CloudFront creation uses AWS-required wildcard exceptions; existing
+resource updates/deletes stay scoped. Secrets CreateSecret/UpdateSecret can write
+values, so metadata-only Terraform configuration is not an IAM field-level
+boundary. No values are read/declared in Terraform. Task-definition deregistration
+is intentionally omitted because AWS cannot resource-scope it and the imported
+baseline has prevent_destroy. Releases still own deployed revisions and runtime
+IP registrations. Existing lifecycle/import exceptions remain unchanged.
+
+ResolvaneApplicationRoleBoundary caps application roles to the inspected backend
+image pull/log/secret permissions; it grants nothing alone. Terraform requires it
+on the execution role. IAM management permits that role and bounded resolvane/
+roles, denies boundary removal/replacement, and protects CI roles/provider/policies.
+Passing a new role to a service requires separate review. The CI apply identity
+cannot manage its own permissions/trust. Protected IAM changes remain local
+bootstrap administrative work, even where declarations share this testing root.
+
+Local profile resolvane-role-setup uses ResolvaneTerraformBootstrap. Its manually
+configured SSO grants were extended only for the named CI roles/policies and exact
+execution-role boundary attachment. Daily infrastructure/read-only profiles stay
+separate. Existing key/default DB groups and state-bucket settings remain outside
+apply administration. Fresh DB credentials, service-linked roles, snapshots,
+updates and new service scopes still require review; this is not production or
+greenfield readiness. AWS metadata/local checks are not live IAM simulation.
+
+## Next delivery steps
+
+Commit/merge these already-applied declarations first, then verify a fresh manual
+plan from updated master. Old master omits the new resources already in shared
+state; do not apply old setup plans. No application releases are needed for this
+change. A manual plan remains useful CI validation and need not apply anything.
+Next implement/test approved apply separately, then agree backend/frontend release
+coordination and baselines, and only then automate triggers. Earlier automatic
+PR/master/preview-trust changes were discarded; do not reintroduce them without
+agreement. No new application triggers or GitHub apply workflow exist yet.
 
 ```text
 infra/
@@ -123,7 +151,8 @@ infra/
     │   ├── versions.tf      # Declares the AWS provider requirement
     │   ├── variables.tf     # Accepts subnet IDs, security group ID, and KMS key ARN
     │   ├── instance.tf      # Describes the existing RDS PostgreSQL instance
-    │   └── subnet_group.tf  # Describes the existing RDS DB subnet group
+    │   ├── subnet_group.tf  # Describes the existing RDS DB subnet group
+    │   └── outputs.tf       # Supplies scoped database identifiers to IAM
     ├── edge_security/
     │   ├── versions.tf      # Declares the AWS provider requirement
     │   ├── variables.tf     # Accepts the existing web ACL name
@@ -154,7 +183,20 @@ infra/
     │   ├── github_deploy_role.tf   # Describes the deployment role and exact OIDC trust
     │   ├── github_ecr_policy.tf    # Scopes GitHub image pushes to the backend repository
     │   ├── github_ecs_policy.tf    # Preserves ECS deployment and PassRole permissions
-    │   └── github_frontend_policy.tf # Preserves S3 deployment/invalidation permissions
+    │   ├── github_frontend_policy.tf # Preserves S3 deployment/invalidation permissions
+    │   ├── github_terraform_plan_role.tf # Read-only CI identity and OIDC trust
+    │   ├── github_terraform_plan_policies.tf # Plan read/lock/private upload access
+    │   ├── github_terraform_apply_role.tf # Apply identity and separate-environment trust
+    │   ├── github_terraform_apply_policies.tf # ReadOnlyAccess and state/lock writes
+    │   ├── github_terraform_apply_network_policy.tf
+    │   ├── github_terraform_apply_application_policy.tf
+    │   ├── github_terraform_apply_load_balancing_policy.tf
+    │   ├── github_terraform_apply_database_policy.tf
+    │   ├── github_terraform_apply_frontend_storage_policy.tf
+    │   ├── github_terraform_apply_cloudfront_policy.tf
+    │   ├── github_terraform_apply_waf_policy.tf
+    │   ├── github_terraform_apply_supporting_policy.tf
+    │   └── github_terraform_apply_application_iam_policy.tf
     ├── load_balancing/
     │   ├── versions.tf      # Declares the AWS provider requirement
     │   ├── variables.tf     # Accepts ALB/target group names, network references, and ALB tags
