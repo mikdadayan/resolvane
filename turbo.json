@@ -4,7 +4,10 @@
     "tsconfig.json",
     "pnpm-workspace.yaml",
     ".npmrc",
-    ".node-version"
+    ".node-version",
+    ".dockerignore",
+    ".github/workflows/deploy-backend.yml",
+    ".github/workflows/deploy-frontend.yml"
   ],
   "tasks": {
     "transit": {

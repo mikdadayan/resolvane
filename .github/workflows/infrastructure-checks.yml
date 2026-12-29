@@ -1,0 +1,46 @@
+name: Infrastructure and delivery checks
+on:
+  pull_request:
+    branches: [master]
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: infrastructure-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.17.1'
+          terraform_wrapper: false
+      - name: Check formatting
+        run: terraform fmt -check -recursive infra
+      - name: Validate without AWS credentials or a state backend
+        run: |
+          for root in infra/environments/testing infra/bootstrap; do
+            terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly -no-color
+            terraform -chdir="$root" validate -no-color
+          done
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Install the root test tools (including the pinned Turbo version)
+        run: pnpm install --frozen-lockfile --filter resolvane
+      - name: Test deployment decisions and plan protections without AWS
+        run: |
+          for tests in .github/scripts/*/tests; do
+            python3 -m unittest discover -s "$tests" -p 'test_*.py'
+          done
+          node --test .github/scripts/*/tests/*.test.cjs

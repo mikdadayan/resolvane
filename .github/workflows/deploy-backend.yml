@@ -1,71 +1,142 @@
-# Shared deployment procedure called by release.yml for test and production.
-# Environment-specific resource names are GitHub Environment Variables.
-# Runtime credentials remain in the existing ECS task definition's secret refs.
-name: Deploy backend to an environment
+name: Deploy backend to testing
 
 on:
   workflow_call:
     inputs:
-      environment:
-        required: true
-        type: string
-      image:
-        description: Full ECR image URI with immutable sha256 digest
+      deployment_config:
+        description: Validated non-secret Terraform deployment settings
         required: true
         type: string
 
 permissions:
   contents: read
-  id-token: write
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  deploy:
+  build:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    # GitHub pauses here when this environment requires approval.
-    environment:
-      name: ${{ inputs.environment }}
-      url: ${{ vars.BACKEND_URL }}
+    timeout-minutes: 20
+    environment: testing
+    env:
+      REPOSITORY_URL: ${{ fromJSON(inputs.deployment_config).backend_repository_url }}
+    outputs:
+      image: ${{ steps.image.outputs.uri }}
     steps:
-      - name: Authenticate using this environment's AWS role
-        uses: aws-actions/configure-aws-credentials@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
+          aws-region: ${{ fromJSON(inputs.deployment_config).region }}
+          allowed-account-ids: '808291452215'
+      - name: Sign in to the image registry
+        id: registry
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push the tested source
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: runtime
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.REPOSITORY_URL }}:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish the immutable image reference
+        id: image
+        env:
+          REPOSITORY: ${{ env.REPOSITORY_URL }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "uri=$REPOSITORY@$DIGEST" >> "$GITHUB_OUTPUT"
 
-      - name: Put the tested image into this environment's task definition
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: testing
+      url: ${{ fromJSON(inputs.deployment_config).frontend.public_url }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Require current master before changing ECS
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { data } = await github.rest.repos.getBranch({ ...context.repo, branch: 'master' });
+            if (data.commit.sha !== context.sha) throw new Error('Master advanced; start delivery for the new commit.');
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ fromJSON(inputs.deployment_config).region }}
+          allowed-account-ids: '808291452215'
+      - name: Put this build's immutable image into the task definition
         id: task
         uses: aws-actions/amazon-ecs-render-task-definition@v1
         with:
-          task-definition-family: ${{ vars.ECS_TASK_FAMILY }}
-          container-name: ${{ vars.ECS_CONTAINER_NAME }}
-          image: ${{ inputs.image }}
-
-      - name: Run database migrations, then update the backend service
+          task-definition-family: ${{ fromJSON(inputs.deployment_config).backend.task_family }}
+          container-name: ${{ fromJSON(inputs.deployment_config).backend.container_name }}
+          image: ${{ needs.build.outputs.image }}
+      - name: Run migrations, then deploy and wait for service stability
         uses: aws-actions/amazon-ecs-deploy-task-definition@v2
         with:
           task-definition: ${{ steps.task.outputs.task-definition }}
-          cluster: ${{ vars.ECS_CLUSTER }}
-          service: ${{ vars.ECS_SERVICE }}
-          # A one-off ECS task reaches the private database inside AWS.
-          # The action waits for a zero exit code before updating the service.
+          cluster: ${{ fromJSON(inputs.deployment_config).backend.cluster_name }}
+          service: ${{ fromJSON(inputs.deployment_config).backend.service_name }}
           run-task: true
           wait-for-task-stopped: true
           run-task-launch-type: FARGATE
-          run-task-subnets: ${{ vars.ECS_SUBNETS }}
-          run-task-security-groups: ${{ vars.ECS_SECURITY_GROUPS }}
+          run-task-subnets: ${{ join(fromJSON(inputs.deployment_config).backend_subnet_ids, ',') }}
+          run-task-security-groups: ${{ join(fromJSON(inputs.deployment_config).backend_security_group_ids, ',') }}
           run-task-assign-public-IP: DISABLED
           run-task-container-overrides: >-
-            [{"name":"${{ vars.ECS_CONTAINER_NAME }}",
+            [{"name":"${{ fromJSON(inputs.deployment_config).backend.container_name }}",
               "command":["node","node_modules/prisma/build/index.js","migrate","deploy"]}]
           wait-for-service-stability: true
           wait-for-minutes: 20
 
+  verify:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
       - name: Verify the deployed backend responds successfully
         env:
-          BACKEND_URL: ${{ vars.BACKEND_URL }}
+          BACKEND_URL: ${{ fromJSON(inputs.deployment_config).frontend.public_url }}
         run: |
-          curl --fail --silent --show-error \
-            --connect-timeout 10 --max-time 30 \
+          curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
             --retry 5 --retry-delay 5 --retry-all-errors \
             "${BACKEND_URL%/}/health" | jq -e '.status == "ok"'
+
+  record:
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Record only a verified backend deployment
+        env:
+          COMPONENT: backend
+          DEPLOYED_SHA: ${{ github.sha }}
+          DEPLOYMENT_CONFIG: ${{ inputs.deployment_config }}
+          ARTIFACT: ${{ needs.build.outputs.image }}
+        run: python3 .github/scripts/shared-deployment/record_deployment.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: testing-backend-source
+          path: ${{ runner.temp }}/deployed-backend/deployment.json
+          retention-days: 90
+          overwrite: true

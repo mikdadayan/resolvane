@@ -3,14 +3,13 @@ name: Migration Guard
 on:
   pull_request:
     branches: [master]
-  push:
-    branches: [master]
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: migration-guard-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -27,11 +26,15 @@ jobs:
         id: changes
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE=$(git merge-base "$BASE" "$HEAD")
+          elif [ -z "$BASE" ]; then
+            # A manual delivery has no push.before. Inspect its selected commit
+            # against its first parent, or the empty tree for an initial commit.
+            BASE=$(git rev-parse --verify "$HEAD^" 2>/dev/null || git mktree </dev/null)
           elif [[ "$BASE" =~ ^0+$ ]]; then
             BASE=$(git mktree </dev/null)
           fi

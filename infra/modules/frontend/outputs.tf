@@ -22,3 +22,11 @@ output "function_arn" {
   description = "SPA-routing function ARN for Terraform's scoped permission policy."
   value       = aws_cloudfront_function.spa_routing.arn
 }
+
+output "deployment" {
+  description = "Non-secret identifiers for frontend uploads and shared public routing."
+  value = {
+    bucket_name = aws_s3_bucket.assets.id
+    public_url  = "https://${aws_cloudfront_distribution.main.domain_name}"
+  }
+}
