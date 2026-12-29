@@ -66,11 +66,16 @@ the workflow has a separate upload step.
 Manual run 51991923936 from master 673aa8a succeeded on 2026-12-26 through upload.
 It proposed only a caller_arn output change, not resource changes. A Linux provider
 checksum failure was corrected earlier; Terraform 1.17.1 and AWS provider 6.74.0
-(~>6.0) remain unchanged. Keep CI -lockfile=readonly. To explicitly populate the
-supported-platform hashes when needed, from testing run:
+(~>6.0) remain unchanged. That earlier fix covered testing only. The new PR check
+also validates bootstrap; its lock file lacked the Linux package hash and caused
+the same validation error on 2026-12-30. Bootstrap's lock information was regenerated
+from signed provider packages for both Mac ARM64 and Linux AMD64. Keep CI
+-lockfile=readonly. When maintaining provider hashes, cover both independent roots:
 
 ```sh
-terraform providers lock -platform=darwin_arm64 -platform=linux_amd64 registry.terraform.io/hashicorp/aws
+for root in infra/environments/testing infra/bootstrap; do
+  terraform -chdir="$root" providers lock -platform=darwin_arm64 -platform=linux_amd64 registry.terraform.io/hashicorp/aws
+done
 ```
 
 This updates dependency fingerprints, not AWS resources/state. The lock file is

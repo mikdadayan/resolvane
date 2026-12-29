@@ -28,6 +28,7 @@ jobs:
       - name: Validate without AWS credentials or a state backend
         run: |
           for root in infra/environments/testing infra/bootstrap; do
+            printf 'Validating Terraform root: %s\n' "$root"
             terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly -no-color
             terraform -chdir="$root" validate -no-color
           done

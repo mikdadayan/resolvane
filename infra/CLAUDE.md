@@ -9,6 +9,21 @@ agents edit local files and run local checks. Do not apply infrastructure for th
 
 ## Current checkpoint — 2026-12-30
 
+Local pipeline commit 2166688 is on ci/testing-delivery-pipeline. The user then
+reported a hosted provider checksum failure during infrastructure validation.
+Testing's lock already had Mac/Linux hashes; bootstrap's lock only had the Mac
+h1 hash. The new workflow validates both roots, exposing the previously untested
+bootstrap Linux path. Regenerated bootstrap's lock with Terraform providers lock
+for darwin_arm64 and linux_amd64 using signed HashiCorp packages; provider 6.74.0
+and Terraform 1.17.1 stay unchanged. CI retains -lockfile=readonly and now prints
+the root directory before each validation. No AWS state or resources are touched.
+Both testing and bootstrap passed fresh init -backend=false -lockfile=readonly
+and validate in a Terraform 1.17.1 linux_amd64 container using temporary config
+copies and no AWS credentials/state. No checksum warning remained. Workflow lint
+and Terraform formatting checks passed. The user authorized committing this
+follow-up and will push it themselves; rerunning the old hosted commit will not
+pick it up.
+
 The user confirmed that the manual GitHub Apply succeeded, after successful Plan
 run 52178740622 for master 4f42e6bb72118d71b7500bcfecf57d11decb99e5. Exact Apply
 logs/counts were not independently inspected. Do not repeat setup/import/migrations.
