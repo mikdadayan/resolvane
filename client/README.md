@@ -15,17 +15,18 @@ and CloudFront.
 
 ## Testing deployment
 
-After merging the workflow into master and waiting for CI and Migration Guard
-to pass on that exact commit, run **Actions → Release frontend testing → Run
-workflow**, selecting master and entering a new `version`, such as `1.0.0`.
-Leave `rollback_version` empty. This workflow does not release the backend.
+Frontend deployment is part of the single [testing pipeline](../.github/README.md).
+A merge/push to master starts it automatically. For a manual run, use
+**Actions → Deliver testing → Run workflow → master**. Do not select a separate
+frontend release workflow. The coordinator checks CI and infrastructure, then
+calls deploy-frontend.yml if frontend source or deployment settings are affected.
 
-The GitHub `testing` environment needs `AWS_REGION`, `AWS_DEPLOY_ROLE_ARN`,
-`FRONTEND_S3_BUCKET`, and `FRONTEND_URL`. The URL is the CloudFront HTTPS origin
-shared by frontend pages and `/api/*`. Its deployment role needs S3 list/read/write
-permissions on the frontend bucket. CloudFront must use `CachingDisabled` for
-the frontend behavior; this workflow does not create invalidations or change
-distribution settings. Uploads use `Cache-Control: no-store` for browser caches.
+The GitHub testing environment supplies AWS_DEPLOY_ROLE_ARN and the existing
+smoke credentials. The bucket, public HTTPS origin and region come from the
+validated Terraform deployment output. The public origin serves both frontend
+pages and /api/*. Deployment permissions still cover the frontend bucket.
+Current CloudFront caching remains unchanged during this work; no invalidations
+are introduced, and uploads keep Cache-Control: no-store.
 
 CI builds core and the client, generating Prisma types for the client's type-only
 auth imports. No migration or database connection is performed. The deployment
@@ -34,7 +35,7 @@ and index.html last, then checks the public HTML, config, and `/tickets` rewrite
 Old hashed assets are retained so existing browser tabs keep working; bucket
 storage cleanup is a separate future task. These HTTP checks do not verify login.
 
-After the HTTP checks, the `smoke` job runs Chromium against the deployed URL:
+After the HTTP checks, the `verify` job runs Chromium against the deployed URL:
 login, load Tickets through the real API, refresh `/tickets`, log out, and verify
 the protected page requires login again. Its dedicated Playwright configuration
 does not load local `.env` files, start services, seed users, or modify tickets.
@@ -50,47 +51,25 @@ the HTTPS frontend origin. This suite is separate from the existing local E2E
 suite. Reports are retained for three days and can contain testing account or
 ticket details; treat them as private. Browser traces/video are disabled to
 avoid recording login request credentials. A smoke-test failure fails the
-release but does not roll back uploaded files.
+pipeline but does not roll back uploaded files.
 
 Before testing login, configure the backend's `BETTER_AUTH_URL` and
 `BETTER_AUTH_TRUSTED_ORIGINS` for the CloudFront HTTPS origin and deploy the new
 task definition. The S3 bucket remains private and readable through CloudFront OAC.
 
-### Named releases and manual rollback
+### Deployment records and recovery
 
-After a new deployment passes HTTP and browser smoke checks, the workflow
-publishes a GitHub prerelease tagged `frontend/v<version>`, such as
-`frontend/v1.0.0`. It is explicitly labeled **testing**, not production, and
-records the source commit and workflow URL. The release includes the original
-`frontend-dist.tar.gz` build and `release.json` metadata with its SHA-256 checksum.
-These release attachments are independent of the temporary 30-day Actions
-artifacts. Keep published release assets available for as long as rollback is
-needed; deleting the release/assets removes this rollback option.
+A successful verify job is followed by record, which stores the source SHA,
+build artifact ID and a deployment-configuration fingerprint. The coordinator
+uses this record for future affected-component decisions. Build files are
+retained as Actions artifacts for 30 days; deployment metadata lasts 90 days.
 
-To deploy a new version, set `version` to a fresh `x.y.z` value and leave
-`rollback_version` empty. Existing frontend tags cannot be reused. Publication
-has `contents: write` permission in its own job, without AWS credentials. If
-publication fails, the frontend may already be deployed; inspect the run and
-any draft release before retrying publication. Do not delete working releases.
-
-To restore a version, open **Actions → Release frontend testing → Run workflow →
-master**. Leave `version` empty and set `rollback_version`, for example `1.0.0`.
-The matching `frontend/v1.0.0` release must exist with its build and metadata.
-Previously deployed versions without these release assets cannot be selected;
-the first new named release establishes the initial rollback target.
-
-The workflow requires current master to pass CI and Migration Guard. Rollback
-then skips compilation, downloads the published release archive, checks its
-checksum/tag/source/environment metadata, and regenerates `config.js` from
-**current testing settings**. It uses the normal ordered S3 upload, HTTP checks,
-and browser smoke test. Rollback does not create another release or tag.
-The deployment summary records the version actually deployed.
-
-This is manual restoration, not an atomic switch or automatic recovery. Failed
-checks do not undo uploads. No backend, database, IAM, or CloudFront settings are
-reverted; the restored frontend must remain compatible with the current backend.
-Old hashed assets remain available. To move forward again, restore another
-published version or deploy a fresh version.
+Separate semantic-version publication and versioned rollback entry points have
+been removed from this testing pipeline to keep one predictable path. Existing
+published releases/assets are not deleted. Restoring a particular old artifact
+and production promotion need a separately reviewed recovery design. A fresh
+pipeline run always uses the selected current master commit. Failures do not
+undo uploads, database migrations or infrastructure changes automatically.
 
 ## Runtime configuration
 

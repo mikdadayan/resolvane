@@ -1,0 +1,229 @@
+name: Deliver testing
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Deploy affected apps after infrastructure, or manage infrastructure only
+        type: choice
+        options:
+          - delivery
+          - infrastructure-only
+        default: delivery
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+# One delivery at a time, including its approvals. Terraform calls use a
+# different group so the parent and child do not wait on each other.
+concurrency:
+  group: testing-delivery
+  cancel-in-progress: false
+
+jobs:
+  application-checks:
+    if: github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/application-checks.yml
+
+  migration-checks:
+    if: github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/migration-guard.yml
+
+  infrastructure-checks:
+    if: github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/infrastructure-checks.yml
+
+  plan:
+    needs: [application-checks, migration-checks, infrastructure-checks]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/terraform-plan.yml
+
+  apply:
+    needs: plan
+    permissions:
+      contents: read
+      id-token: write
+    if: needs.plan.outputs.has_changes == 'true'
+    uses: ./.github/workflows/terraform-apply.yml
+    with:
+      plan_version_id: ${{ needs.plan.outputs.plan_version_id }}
+      plan_checksum_sha256: ${{ needs.plan.outputs.plan_checksum_sha256 }}
+
+  infrastructure:
+    # A deliberately skipped Apply is acceptable; failure/cancellation is not.
+    needs: [plan, apply]
+    if: >-
+      !cancelled() && inputs.mode != 'infrastructure-only' && needs.plan.result == 'success' &&
+      ((needs.plan.outputs.has_changes == 'false' && needs.apply.result == 'skipped') ||
+       (needs.plan.outputs.has_changes == 'true' && needs.apply.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: testing
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      deployment_config: ${{ steps.settings.outputs.config }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.17.1'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: '808291452215'
+      - name: Require current master before exporting deployment settings
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { data } = await github.rest.repos.getBranch({ ...context.repo, branch: 'master' });
+            if (data.commit.sha !== context.sha) throw new Error('Master advanced; run delivery for the new commit.');
+      - name: Initialize the shared backend
+        working-directory: infra/environments/testing
+        env:
+          TF_IN_AUTOMATION: 'true'
+          TF_INPUT: 'false'
+        run: terraform init -input=false -lockfile=readonly -no-color
+      - name: Export only the selected deployment contract
+        id: settings
+        working-directory: infra/environments/testing
+        run: terraform output -json deployment | python3 "$GITHUB_WORKSPACE/.github/scripts/shared-deployment/deployment_config.py"
+      - name: Record infrastructure readiness
+        env:
+          PLAN_CHANGED: ${{ needs.plan.outputs.has_changes }}
+        run: |
+          printf '### Testing infrastructure ready\n\nCommit: `%s`\n\nPlan required apply: `%s`\n\nSelected deployment settings were validated after a successful fresh Plan / approved Apply.\n' \
+            "$GITHUB_SHA" "$PLAN_CHANGED" >> "$GITHUB_STEP_SUMMARY"
+
+  changes:
+    needs: infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      backend_changed: ${{ steps.changes.outputs.backend_changed }}
+      frontend_changed: ${{ steps.changes.outputs.frontend_changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find last verified deployment records for backend and frontend (GitHub artifacts)
+        id: baselines
+        uses: actions/github-script@v8
+        with:
+          script: |
+            await require('./.github/scripts/delivery-testing/find_deployment_baselines.cjs')({ github, context, core });
+      - name: Download backend deployment metadata
+        if: steps.baselines.outputs.backend_artifact_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.baselines.outputs.backend_artifact_id }}
+          run-id: ${{ steps.baselines.outputs.backend_run_id }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/baseline-backend
+      - name: Download frontend deployment metadata
+        if: steps.baselines.outputs.frontend_artifact_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.baselines.outputs.frontend_artifact_id }}
+          run-id: ${{ steps.baselines.outputs.frontend_run_id }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/baseline-frontend
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Detect code and deployment-configuration changes
+        id: changes
+        env:
+          DEPLOYMENT_CONFIG: ${{ needs.infrastructure.outputs.deployment_config }}
+        run: python3 .github/scripts/delivery-testing/deployment_changes.py
+
+  deploy-backend:
+    needs: [infrastructure, changes]
+    if: needs.changes.outputs.backend_changed == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-backend.yml
+    with:
+      deployment_config: ${{ needs.infrastructure.outputs.deployment_config }}
+
+  deploy-frontend:
+    needs: [infrastructure, changes, deploy-backend]
+    # An unaffected backend may be skipped. A failed required backend blocks UI.
+    if: >-
+      !cancelled() && needs.infrastructure.result == 'success' &&
+      needs.changes.result == 'success' && needs.changes.outputs.frontend_changed == 'true' &&
+      (needs.deploy-backend.result == 'success' ||
+       (needs.changes.outputs.backend_changed == 'false' && needs.deploy-backend.result == 'skipped'))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-frontend.yml
+    secrets: inherit
+    with:
+      deployment_config: ${{ needs.infrastructure.outputs.deployment_config }}
+
+  result:
+    needs: [application-checks, migration-checks, infrastructure-checks, plan, apply, infrastructure, changes, deploy-backend, deploy-frontend]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summarize delivery and reject failed prerequisites
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          DELIVERY_MODE: ${{ inputs.mode || 'delivery' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as target:
+              target.write('### Testing delivery results\n\n| Job | Result |\n|---|---|\n')
+              for name, job in results.items():
+                  target.write(f"| {name} | {job['result']} |\n")
+          required = ('application-checks', 'migration-checks', 'infrastructure-checks', 'plan')
+          failed = any(job['result'] in ('failure', 'cancelled') for job in results.values())
+          if failed or any(results[name]['result'] != 'success' for name in required):
+              raise SystemExit('Testing delivery did not complete; inspect failed prerequisites. No automatic retry.')
+          plan_changes = results['plan']['outputs'].get('has_changes')
+          expected_apply = 'success' if plan_changes == 'true' else 'skipped'
+          if plan_changes not in ('true', 'false') or results['apply']['result'] != expected_apply:
+              raise SystemExit('Required infrastructure outcome did not succeed.')
+          if os.environ['DELIVERY_MODE'] == 'infrastructure-only':
+              if any(results[name]['result'] != 'skipped' for name in ('infrastructure', 'changes', 'deploy-backend', 'deploy-frontend')):
+                  raise SystemExit('Infrastructure-only mode must not run application delivery.')
+              raise SystemExit(0)
+          if any(results[name]['result'] != 'success' for name in ('infrastructure', 'changes')):
+              raise SystemExit('Application delivery settings or change detection did not succeed.')
+          changed = results['changes']['outputs']
+          for component in ('backend', 'frontend'):
+              if changed[f'{component}_changed'] == 'true' and results[f'deploy-{component}']['result'] != 'success':
+                  raise SystemExit(f'Required {component} deployment did not succeed.')
+          PY

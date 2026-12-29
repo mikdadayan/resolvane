@@ -82,7 +82,7 @@ Key server conventions:
 - **Webhooks live under `/api/webhooks`, never mixed into a resource's own router**: any server-to-server endpoint authenticated by a shared secret (via `requireWebhookSecret`) instead of a user session belongs in `server/src/routes/webhooks.ts`, mounted at `/api/webhooks`. Resource routers like `tickets.ts` stay exclusively session-authed (`requireAuth`) — don't add a `requireWebhookSecret`-only route to a session-authed router just because it operates on the same resource. Share Prisma `select` shapes between the two (e.g. `ticket-select.ts`) instead of duplicating them.
 - **Route handlers are named functions, not inline callbacks**: define each handler as a `const handlerName: RequestHandler = async (req, res) => { ... }` above the router, then register all routes together at the bottom of the file (e.g. `router.get("/", requireAuth, requireAdmin, listUsers);`). Never pass an inline `async (req, res) => { ... }` directly to `router.get/post/patch/delete`.
 - **Migrations under `server/prisma/migrations/` are immutable once committed**: never hand-edit or delete an already-committed migration's `migration.sql` — add a new migration on top instead. This is enforced by a local pre-commit hook (`.githooks/pre-commit` — run `git config core.hooksPath .githooks` once to enable it) and by the `migration-guard` GitHub Actions workflow (`.github/workflows/migration-guard.yml`), which blocks any PR or push to `master` that modifies or deletes an existing migration file.
-- **Migration guard, lint, and all test suites must pass before pushing**: `.githooks/pre-push` first compares the pushed commit with the remote branch tip for modifications or deletions under `server/prisma/migrations`, treating renames as deletions. New branches are compared with their merge base against the target remote's `master`; fetch the remote first to make that history available. This checks the final pushed changes, so edits fully reverted before pushing are allowed. Deleted refs are skipped by the migration guard. It then runs root `pnpm run lint`, `pnpm run test:unit` (server unit and client component tests through Turbo), `pnpm run test:integration` (Playwright API tests in `e2e/api`), and `pnpm run test:e2e e2e/pages` (browser tests). It stops and blocks the push on the first failure. API and browser tests require `server/.env.test`, a migrated test database, and Playwright Chromium (`pnpm exec playwright install chromium`). Playwright starts the local test services and seeds the test users. `pnpm run test:e2e` without a filter still runs the entire Playwright suite. The `client-quality-checks` workflow runs client lint, client component tests, server unit tests, server type checks, client builds, and API/browser tests on GitHub. Its full-stack job provisions PostgreSQL 17, applies committed migrations, generates Prisma, seeds test users, and uploads Playwright reports. CI uses disposable database credentials and the test email stub, without production secrets.
+- **Migration guard, lint, and all test suites must pass before pushing**: `.githooks/pre-push` first compares the pushed commit with the remote branch tip for modifications or deletions under `server/prisma/migrations`, treating renames as deletions. New branches are compared with their merge base against the target remote's `master`; fetch the remote first to make that history available. This checks the final pushed changes, so edits fully reverted before pushing are allowed. Deleted refs are skipped by the migration guard. It then runs root `pnpm run lint`, `pnpm run test:unit` (server unit and client component tests through Turbo), `pnpm run test:integration` (Playwright API tests in `e2e/api`), and `pnpm run test:e2e e2e/pages` (browser tests). It stops and blocks the push on the first failure. API and browser tests require `server/.env.test`, a migrated test database, and Playwright Chromium (`pnpm exec playwright install chromium`). Playwright starts the local test services and seeds the test users. `pnpm run test:e2e` without a filter still runs the entire Playwright suite. The `application-checks` workflow runs client lint, client component tests, server unit tests, server type checks, client builds, and API/browser tests on GitHub. Its full-stack job provisions PostgreSQL 17, applies committed migrations, generates Prisma, seeds test users, and uploads Playwright reports. CI uses disposable database credentials and the test email stub, without production secrets.
 
 ## Client file layout
 
@@ -246,79 +246,62 @@ Before Terraform work, read [infra/CLAUDE.md](infra/CLAUDE.md) for the current
 checkpoint, ownership decisions, teaching approach, and the next lesson; also
 read [infra/README.md](infra/README.md) for file structure and resource wiring.
 
-Adoption checkpoint recorded 2026-12-23: all 70 declared managed testing resources
-were imported, and the user confirmed a full no-change plan after the final GitHub
-deployment policy import. This is our declared scope, not a complete AWS-account
-inventory. Testing now uses shared S3 state and locking. The manual CI plan is verified;
-production infrastructure and the GitHub apply workflow are not configured.
+Current checkpoint (2026-12-30): adoption and the manual GitHub Plan/approved
+Apply flow are complete by user confirmation. Expected managed counts are 91
+in testing and six in bootstrap, inferred from prior reviewed plans rather than a
+fresh account audit. Both roots use separate shared S3 states/native locks.
 
-Bootstrap update: the user created the separate state-storage bucket and its
-five settings (6 resources in bootstrap's own state). Both roots' state migrations
-to distinct S3 keys are complete as of 2026-12-25. Testing's subsequent
-plan proposed only a caller_arn output change after switching SSO profiles, with
-no AWS resource changes. Bootstrap's post-migration plan reported No changes.
-Both backends use native S3 locking. The user has now created the GitHub Terraform
-plan role, ReadOnlyAccess attachment, and inline lock policy through a reviewed
-saved plan: 3 added, 0 changed, 0 destroyed, followed by a user-confirmed No changes
-plan. The merged manual master-only testing plan workflow
-saves plans in private S3 with exact version/checksum references (the repository
-is public). Its narrowly scoped upload policy was applied and followed by a
-user-confirmed No changes plan; the plan-bucket environment variable is configured.
-Manual plan run 51991923936 succeeded on 2026-12-26 from merged master 673aa8a:
-OIDC, S3 backend initialization, validation, saved-plan generation and private
-S3 upload all passed. The plan proposed only a caller_arn output update, with
-no AWS resource changes. No apply ran.
-The user has since applied the separate GitHub apply role, read/state access,
-inline Network/Application/LoadBalancing/Database policies and five customer-managed
-FrontendStorage/CloudFront/WAF/Supporting/ApplicationIAM policies with attachments.
-The ECS execution role now declares the existing application boundary; its ARN
-was confirmed by user readback. Final local plan reported No changes. Expected
-testing count is 91 (inferred, not a fresh state audit), plus six bootstrap
-resources. No application code/release behavior changed. The GitHub apply
-workflow was not yet implemented at that IAM checkpoint; see the update below. Do not repeat setup applies or
-migrations. See infra/CLAUDE.md for exact scopes, exceptions and next steps.
+The user authorized the agreed coordinated TESTING delivery implementation.
+The implementation was prepared on ci/coordinated-testing-delivery. The user
+authorized a local commit on the new ci/testing-delivery-pipeline branch, based
+on master 4f42e6b (freshly checked over HTTPS on 2026-12-30).
+Read [.github/README.md](.github/README.md) for the complete graph, file map and
+rollout precautions. A master push/manual coordinator directly calls exact-SHA CI
+through `needs`, runs a fresh full plan, conditionally requests approved saved-plan
+Apply, and validates selected Terraform outputs for deployments. Turbo determines
+affected builds against each component’s successful deployment; selected config
+fingerprints also trigger deployment. Successful verification records each
+component’s source/artifact/configuration baseline. There is no CI polling or
+broad AWS inventory checker. Manual `infrastructure-only` mode runs checks and
+Plan/conditional Apply without app delivery.
+PRs only get unprivileged validation/tests. No AWS resources or permission grants
+are added; the selected deployment output and removal of session-specific
+caller_arn initially require an output/state update. First missing baselines
+intentionally deploy both apps. There is one deployment entry point, delivery-testing.yml, with no separate
+release/prepare/build wrappers or standalone Plan/Apply buttons. Backend and
+frontend each own build/deploy/verify/record jobs. application-checks.yml replaces
+the misleading client-quality-checks filename. No production promotion, semantic
+release/rollback mode, Parameter Store or frontend cache changes are mixed in.
 
-2026-12-28: IAM commit 0b4d4ec merged into master 54618e6; fresh GitHub plan run
-52160710082 succeeded through S3 upload with no resource changes. New branch
-ci/testing-terraform-apply contains the complete manual apply workflow, prepared for commit.
-The metadata-only review-plan job selects the matching successful plan. The
-protected apply job adds approval-gated OIDC, exact-version download/checksum/source
-checks, matching Terraform setup/init/validation, a tested private IAM plan guard,
-and execution of that same saved plan with state locking. No replanning, automatic
-retry or app rollout. Local checks passed. The user confirmed all three apply
-environment variables and reviewer/master-only/no-bypass rules; these are user
-confirmations, not independent API inspection. No live apply run is verified yet. See infra/CLAUDE.md for the exact
-checkpoint. Review/commit/merge and generate a fresh matching plan before live
-verification; do not run an apply on the user's behalf.
-Agreed delivery order: verify the existing manual GitHub plan and private upload;
-design/build/test approved Terraform apply independently; then agree and implement
-coordination with backend AND frontend releases; enable automatic triggers last.
-The user explicitly discarded the premature automatic PR/master-trigger edits and
-preview-role trust expansion. They were reverted, not pushed/applied. Do not
-reintroduce them or request the discarded trust apply/preview environment setup.
-Discuss architecture and permission scope before each new implementation phase.
-The first manual verification exposed a Linux provider-checksum mismatch after
-OIDC/S3 initialization succeeded. Testing's lock file now has Terraform-generated
-Mac/Linux checksums for the unchanged AWS 6.74.0 version. The fix was committed
-as b3ab145, merged into master 673aa8a, and verified by the successful fresh run.
-The IAM commit/merge and fresh plan verification are complete. Next merge the
-manual apply workflow, generate a fresh matching plan and verify approved apply.
-Coordinate app releases afterward.
+Workflow helpers and tests now live under .github/scripts/delivery-testing/,
+shared-deployment/, terraform/ and migration-guard/ according to ownership.
+Tests sit under each owner's tests/ directory, with shared fixtures/utilities in
+test-support/. Read .github/scripts/README.md for the workflow/job/helper/test map.
+infrastructure-checks.yml runs all owner suites; it is their runner, not their
+logical owner. Keep shared settings validation/fingerprints in shared-deployment,
+so shared record writing does not depend on coordinator-only code.
 
-The user is learning one concept/resource at a time. Explain each new file,
-keyword, chosen label, reference, and command before using it. Say whether an
-operation changes local configuration, local state, or AWS. Do not generate the
-remaining infrastructure in one step or redo completed imports.
+The user authorized the local branch/commit; pushing, merging, dispatching workflows
+and AWS applies remain unauthorized. The pipeline has not been hosted-verified;
+no AWS apply or deployment was run by the agent. Merging enables automatic testing
+delivery. The gradual walkthrough has covered delivery-testing.yml; resume with
+called workflows and their helper scripts one block at a time when requested.
+See infra/CLAUDE.md for
+local verification, identity ownership and precise exceptions. Its latest dated
+checkpoint supersedes older import/draft notes.
 
-Preserve the imported testing behavior. Frontend caching improvements are
-explicitly deferred until after adoption and before creating production Terraform.
-Do not change caching now. Keep the documented temporary function publish ignore
-and other lifecycle decisions visible; see infra/CLAUDE.md before updates.
+Preserve existing AWS behavior and the React/Vite + Node/Express architecture.
+Only bounded application IAM may be changed by the GitHub Apply identity; its own
+CI roles/policies/OIDC and SSO/administrative setup require the separate setup
+identity. Shared deployment settings contain only allowlisted non-secret values,
+never state/raw plan JSON or secret values. Private AWS inventory stays ignored at
+docs/AWS-INFRASTRUCTURE-HANDOVER.md. Never commit state, plans, caches or credentials.
 
-Account-specific inventory and console/setup history stay in the ignored
-docs/AWS-INFRASTRUCTURE-HANDOVER.md. Do not expose that private inventory in shared
-agent notes or commit it. Keep state, backups, saved plans, credentials, and
-provider downloads out of Git.
+Frontend caching remains an explicit follow-up before production; do not change
+it during coordination work. Production database credential/snapshot/update timing
+and other import lifecycle exceptions still need design. Do not repeat completed
+imports, state moves, migrations or setup applies. Terraform remains 1.17.1 and AWS
+provider 6.74.0; keep committed lock files and avoid unsolicited upgrades.
 
 ## Resolvane brand palette
 

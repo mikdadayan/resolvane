@@ -1,115 +1,25 @@
 name: Terraform apply (testing)
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      plan_run_id:
-        description: "Run ID of a successful Terraform plan (testing) run for this master commit"
-        required: true
-        type: string
       plan_version_id:
-        description: "Exact S3 Version from that plan run's Saved Terraform plan summary"
         required: true
         type: string
       plan_checksum_sha256:
-        description: "SHA-256 (base64) from the same Saved Terraform plan summary"
         required: true
         type: string
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: terraform-testing-state
   cancel-in-progress: false
 
 jobs:
-  review-plan:
-    name: Review selected testing plan
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      source_sha: ${{ steps.plan.outputs.source_sha }}
-      plan_run_id: ${{ steps.plan.outputs.plan_run_id }}
-      plan_run_attempt: ${{ steps.plan.outputs.plan_run_attempt }}
-      plan_key: ${{ steps.plan.outputs.plan_key }}
-      plan_version_id: ${{ steps.plan.outputs.plan_version_id }}
-      plan_checksum_sha256: ${{ steps.plan.outputs.plan_checksum_sha256 }}
-    steps:
-      - name: Check the selected plan run
-        id: plan
-        uses: actions/github-script@v8
-        env:
-          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
-          PLAN_VERSION_ID: ${{ inputs.plan_version_id }}
-          PLAN_CHECKSUM_SHA256: ${{ inputs.plan_checksum_sha256 }}
-        with:
-          script: |
-            const value = process.env.PLAN_RUN_ID?.trim();
-            if (!/^[1-9]\d*$/.test(value || '') || !Number.isSafeInteger(Number(value))) {
-              throw new Error('Supply the numeric run ID from the Terraform plan run URL.');
-            }
-            const versionId = process.env.PLAN_VERSION_ID?.trim();
-            if (!/^[A-Za-z0-9._~+/=-]{1,1024}$/.test(versionId || '')
-                || ['null', 'None'].includes(versionId)) {
-              throw new Error('Copy the exact S3 object Version from that plan run summary.');
-            }
-            const checksum = process.env.PLAN_CHECKSUM_SHA256?.trim();
-            if (!/^[A-Za-z0-9+/]{43}=$/.test(checksum || '')
-                || Buffer.from(checksum, 'base64').toString('base64') !== checksum) {
-              throw new Error('Copy the SHA-256 (base64) checksum from that same plan run summary.');
-            }
-            const runId = Number(value);
-            const { data: run } = await github.rest.actions.getWorkflowRun({
-              ...context.repo,
-              run_id: runId,
-            });
-            const { data: workflow } = await github.rest.actions.getWorkflow({
-              ...context.repo,
-              workflow_id: run.workflow_id,
-            });
-            if (workflow.path !== '.github/workflows/terraform-plan.yml') {
-              throw new Error('The selected run must belong to Terraform plan (testing).');
-            }
-            if (run.event !== 'workflow_dispatch' || run.head_branch !== 'master'
-                || run.head_repository?.id !== context.payload.repository.id) {
-              throw new Error('Select a manual plan from this repository on master.');
-            }
-            if (run.status !== 'completed' || run.conclusion !== 'success') {
-              throw new Error('The selected plan run must have completed successfully.');
-            }
-            if (!/^[a-f0-9]{40}$/.test(run.head_sha) || run.head_sha !== context.sha) {
-              throw new Error('Generate a successful plan for this exact master commit before starting apply.');
-            }
-            if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
-              throw new Error('GitHub did not return a valid plan run attempt.');
-            }
-            const key = `plans/testing/${runId}/${run.run_attempt}/${run.head_sha}/testing.tfplan`;
-            core.setOutput('source_sha', run.head_sha);
-            core.setOutput('plan_run_id', String(runId));
-            core.setOutput('plan_run_attempt', String(run.run_attempt));
-            core.setOutput('plan_key', key);
-            core.setOutput('plan_version_id', versionId);
-            core.setOutput('plan_checksum_sha256', checksum);
-            await core.summary
-              .addHeading('Selected testing plan')
-              .addTable([
-                [{ data: 'Field', header: true }, { data: 'Value', header: true }],
-                ['Plan run', String(runId)],
-                ['Attempt', String(run.run_attempt)],
-                ['Source commit', run.head_sha],
-                ['Private S3 key', key],
-                ['S3 object version (supplied)', versionId],
-                ['Expected SHA-256 (base64, supplied)', checksum],
-              ])
-              .addRaw('\nSelection only: the protected apply job verifies the supplied S3 version and checksum before executing this saved plan.\n')
-              .write();
-
   apply:
     name: Apply approved testing plan
-    needs: review-plan
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -123,12 +33,12 @@ jobs:
         shell: bash
         working-directory: infra/environments/testing
     env:
-      PLAN_SOURCE_SHA: ${{ needs.review-plan.outputs.source_sha }}
-      PLAN_RUN_ID: ${{ needs.review-plan.outputs.plan_run_id }}
-      PLAN_RUN_ATTEMPT: ${{ needs.review-plan.outputs.plan_run_attempt }}
-      PLAN_KEY: ${{ needs.review-plan.outputs.plan_key }}
-      PLAN_VERSION_ID: ${{ needs.review-plan.outputs.plan_version_id }}
-      PLAN_CHECKSUM_SHA256: ${{ needs.review-plan.outputs.plan_checksum_sha256 }}
+      PLAN_SOURCE_SHA: ${{ github.sha }}
+      PLAN_RUN_ID: ${{ github.run_id }}
+      PLAN_RUN_ATTEMPT: ${{ github.run_attempt }}
+      PLAN_KEY: plans/testing/${{ github.run_id }}/${{ github.run_attempt }}/${{ github.sha }}/testing.tfplan
+      PLAN_VERSION_ID: ${{ inputs.plan_version_id }}
+      PLAN_CHECKSUM_SHA256: ${{ inputs.plan_checksum_sha256 }}
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
 
@@ -142,13 +52,13 @@ jobs:
               branch: 'master',
             });
             if (branch.commit.sha !== process.env.PLAN_SOURCE_SHA) {
-              throw new Error('Master changed after plan selection. Generate a fresh plan and start a new workflow run.');
+              throw new Error('Master changed. Start delivery for the new commit.');
             }
 
       - name: Check out the selected plan source
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.review-plan.outputs.source_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Check required apply environment variables
@@ -242,12 +152,9 @@ jobs:
       - name: Validate testing configuration
         run: terraform validate -no-color
 
-      - name: Check the saved-plan guard tests
-        run: python3 -m unittest discover -s "$GITHUB_WORKSPACE/.github/scripts/tests" -p 'test_*.py'
-
       - name: Check saved plan for protected IAM administration
         # JSON can contain sensitive values. Pipe it privately; print only counts.
-        run: terraform show -json testing.tfplan | python3 "$GITHUB_WORKSPACE/.github/scripts/check_terraform_apply_plan.py"
+        run: terraform show -json testing.tfplan | python3 "$GITHUB_WORKSPACE/.github/scripts/terraform/check_terraform_apply_plan.py"
 
       - name: Recheck master immediately before applying
         uses: actions/github-script@v8

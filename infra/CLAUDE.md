@@ -7,60 +7,111 @@ and authorization change in small steps. Discuss scope before implementing.
 The user runs AWS inspections, Terraform plans and reviewed saved-plan applies;
 agents edit local files and run local checks. Do not apply infrastructure for them.
 
-## Current checkpoint — 2026-12-28
+## Current checkpoint — 2026-12-30
 
-IAM commit 0b4d4ec was merged into master 54618e6. Fresh plan run 52160710082
-(job 161292728822) succeeded through private S3 upload; agent inspected the
-steps/logs. It proposed only caller_arn output change, no AWS resource changes.
-This completes the commit/merge/manual-plan checkpoint below. Current branch
-ci/testing-terraform-apply was created from freshly fetched master 54618e6.
+Local pipeline commit 2166688 is on ci/testing-delivery-pipeline. The user then
+reported a hosted provider checksum failure during infrastructure validation.
+Testing's lock already had Mac/Linux hashes; bootstrap's lock only had the Mac
+h1 hash. The new workflow validates both roots, exposing the previously untested
+bootstrap Linux path. Regenerated bootstrap's lock with Terraform providers lock
+for darwin_arm64 and linux_amd64 using signed HashiCorp packages; provider 6.74.0
+and Terraform 1.17.1 stay unchanged. CI retains -lockfile=readonly and now prints
+the root directory before each validation. No AWS state or resources are touched.
+Both testing and bootstrap passed fresh init -backend=false -lockfile=readonly
+and validate in a Terraform 1.17.1 linux_amd64 container using temporary config
+copies and no AWS credentials/state. No checksum warning remained. Workflow lint
+and Terraform formatting checks passed. The user authorized committing this
+follow-up and will push it themselves; rerunning the old hosted commit will not
+pick it up.
 
-The separate manual apply workflow is now implemented LOCALLY at
-.github/workflows/terraform-apply.yml, prepared for commit and not verified live.
-It accepts a successful manual master plan run ID, exact S3 VersionId and base64
-SHA256 from that run's summary. The metadata-only review-plan job has no GitHub
-environment or AWS credentials. It checks repository, workflow, successful run,
-attempt and exact dispatch SHA, then derives the private S3 key. The protected
-apply job needs review-plan and uses environment terraform-testing-apply; its
-reviewer rules must pass before the runner starts or receives AWS credentials.
-Both workflows share terraform-testing-state concurrency without cancellation.
+The user confirmed that the manual GitHub Apply succeeded, after successful Plan
+run 52178740622 for master 4f42e6bb72118d71b7500bcfecf57d11decb99e5. Exact Apply
+logs/counts were not independently inspected. Do not repeat setup/import/migrations.
 
-After approval, apply rechecks live master, checks out the selected SHA without
-persisted Git credentials, assumes the existing apply role through OIDC, and
-downloads the exact S3 key AND VersionId with expected account/owner and checksum
-mode enabled. It validates nonempty/full length, version, local and S3 checksums,
-and commit/run/attempt metadata. Binary and response metadata stay on the runner;
-only identifiers/checksum/action counts are summarized. Version uses equals
-syntax to safely handle opaque IDs starting with a dash.
+The user then explicitly authorized implementation of the discussed coordinated
+TESTING delivery design, with the full explanation/walkthrough requested afterward.
+The implementation was prepared on ci/coordinated-testing-delivery from master
+4f42e6b. On 2026-12-30 the user authorized a new branch and local commit for testing:
+ci/testing-delivery-pipeline. A fresh HTTPS fetch confirmed master is still 4f42e6b;
+the configured SSH fetch failed authentication and the remote URL was preserved.
+Existing context notes were retained. No push, merge, AWS apply or workflow dispatch
+is authorized. Merging this code activates automatic testing delivery; explain
+first-rollout behavior before that step. The gradual walkthrough has covered
+delivery-testing.yml; continue called workflows and scripts one block at a time
+when requested, waiting for the user's next prompt between blocks.
 
-Terraform 1.17.1 setup, init -input=false -lockfile=readonly -no-color and validate
-follow verification. The helper .github/scripts/check_terraform_apply_plan.py
-privately consumes terraform show -json through a pipe, without printing plan
-values. It rejects IAM changes outside declared bounded application roles,
-including CI identities, customer managed policies and OIDC administration. Such
-changes require the local setup identity. Unknown role targets fail closed.
-This is an early scope check, not a replacement for AWS permission evaluation.
+The user rejected the first implementation as overcomplicated and explicitly
+asked to keep planned logic while consolidating responsibilities, names and entry
+points. Read ../.github/README.md for the current exact eight-file structure.
+- delivery-testing.yml is the ONLY deployment entry point: master push or manual.
+  It visibly owns called checks → Plan → conditional approved Apply → validated
+  selected settings → affected-component detection → backend → frontend. Manual
+  infrastructure-only mode stops after checks and Plan/conditional Apply.
+- Four called procedures: terraform-plan.yml, terraform-apply.yml,
+  deploy-backend.yml and deploy-frontend.yml. No procedure has manual dispatch.
+  Both component workflows have identical build → deploy → verify → record jobs.
+  Builds are internal and execute sequentially between components for clarity.
+- Three checks run on PRs and are called directly by the master coordinator using
+  needs: application-checks.yml (renamed from client-quality-checks),
+  migration-guard.yml, infrastructure-checks.yml. No CI polling helper or duplicate
+  push triggers. Each uses a distinct literal concurrency group because a called
+  workflow inherits the caller’s github.workflow. Application jobs are unchanged. Repository rules referencing an old workflow
+  path may need updating. PR checks have no AWS/state access.
+- Removed prepare-testing and separate build wrappers, both release entry points,
+  their mode flags, standalone plan-selection API/helper and duplicate release
+  documentation. Production promotion and semantic-version rollback/publication
+  are no longer alternate paths in the testing pipeline. Previously published
+  releases are not deleted; Git retains the earlier procedures for future design.
+- Plan and Apply share their coordinator's run/attempt/SHA. Only S3 VersionId and
+  checksum cross workflow outputs; Apply derives its key from that shared context.
+  Download checks exact version, size, local/S3 digest and stored commit/run/attempt.
+  IAM scope guards, master checks, state locking/stale checks and existing apply
+  environment approval remain. No-change skip is accepted; failed Apply blocks.
+- Always full refreshed Plan, including app-only commits. Protected CI IAM changes
+  require the local setup identity. No automatic drift correction or retry.
+- The root deployment output contains allowlisted non-secret settings; removed
+  persistent per-session caller_arn to avoid spurious changes on every CI run.
+  First reviewed rollout needs an output/state update, no resources added by these
+  declarations. The Plan role exports one validated settings contract after the
+  refreshed Plan/Apply. No duplicate broad AWS inventory checker, Parameter Store
+  or raw state/secret export.
+- Each component records source/config/build identity only after its deployed
+  verification succeeds. A later sibling failure does not invalidate that marker.
+  Coordinator compares each component with its own baseline, not previous commit.
+  Missing/expired/non-ancestor history rebuilds; API failures block. Turbo’s task-
+  level affected query uses existing workspace dependencies/build inputs, not a
+  hand-maintained source-path map. Build inputs cover server auth types/schema
+  and deployment procedures. Selected config fingerprints detect settings changes.
+  No order/trigger decisions are hidden in helpers.
+- Backend uses its built immutable ECR digest, migrations, ECS stability and health.
+  Frontend builds one artifact, checks existing backend health, uploads in existing
+  order, checks HTTP and runs existing browser smoke tests. Config/schema checks
+  do not prove runtime IAM/network/database availability. Caching remains deferred.
+- Parent testing-delivery concurrency and child terraform-testing-state avoid
+  nested deadlock. Native S3 locks still protect other Terraform clients but not
+  console edits. Stale-plan checks do not detect every direct AWS change. Master
+  is checked before sensitive mutations; no cross-system transaction is claimed.
 
-After another live master check, the job runs exactly:
-terraform apply -input=false -no-color -lock-timeout=5m testing.tfplan
-It does not generate a replacement plan or migrate state. Terraform locks shared
-state and rejects a plan whose recorded state has become stale. Failure may leave
-partial changes: inspect logs/state before creating a fresh plan; no automatic
-retry or application rollout. Saved-plan mode does not prompt for approval again;
-GitHub environment approval is the human gate.
+The user requested explicit helper/test ownership. .github/scripts/ now groups
+delivery-testing, shared-deployment, terraform and migration-guard logic, with
+tests beside each owner and common test utilities in test-support. The mixed test
+files were split by protected workflow/job. See .github/scripts/README.md for the
+complete map and new test commands. All owner suites still run in
+infrastructure-checks.yml / validate. Terraform guard paths and deployment helper
+paths in workflows were updated together. Shared config fingerprinting moved into
+shared-deployment/deployment_config.py; record writing no longer imports the
+coordinator change detector. This restructuring changes no AWS/IAM behavior.
 
-Local checks: YAML/static invariants, 17 mocked selection cases, 12 stubbed download
-fixtures (including corruption), 3 master-check fixtures and 14 IAM guard tests.
-Run helper tests with python3 -m unittest discover -s .github/scripts/tests -p
-"test_*.py". Python caches are ignored. No live workflow/OIDC/S3/apply execution
-or actionlint run yet. Environment variables AWS_TERRAFORM_APPLY_ROLE_ARN,
-AWS_REGION and AWS_TERRAFORM_PLAN_BUCKET must be set in terraform-testing-apply;
-testing environment variables do not carry over. The user confirmed these three
-variables and protection rules: required reviewer mikdadayan, self-review allowed,
-administrator bypass disabled, and master-only deployments. This is user-reported,
-not independent API inspection. After review/commit/merge, generate
-a fresh plan for the same master SHA before testing this workflow. Do not reuse
-old setup plans or dispatch an apply on the user's behalf.
+Verification is local only: Terraform fmt/validate and actionlint passed, along
+with 38 Python tests, 6 Node tests, 62 shell steps and 3 embedded Python syntax
+checks. Fixtures cover actual job skip/failure gates and include exact
+saved-plan download/version/checksum/source checks with AWS stubbed, real Turbo
+queries against disposable Git histories, and migration-guard event handling.
+No app code, AWS resource or IAM grant changed by this restructuring. The user
+authorized a local commit, but no push, hosted deployment or apply. Initial missing baselines deploy both
+apps. Before authorized merge, explain activation, initial output approval and
+required environment/smoke settings. No production, scheduled drift reporting or
+frontend caching changes now. User wants a detailed walkthrough after completion.
 
 All planned testing Terraform apply permission groups have been applied locally
 by the user, followed by a reported No changes plan. The final group was
@@ -71,12 +122,8 @@ inferred from reviewed plans/user confirmations, not an independent remote-state
 or complete-account inventory audit. Bootstrap has six separately managed resources.
 No imports, state moves, migrations or applied saved plans should be repeated.
 
-The earlier IAM branch infra/testing-terraform-apply-permissions was merged before
-this workflow work. Current branch is ci/testing-terraform-apply, based on master
-54618e6. The user authorized committing the workflow after confirming environment
-settings. Do not push or merge without authorization. Backend/frontend releases
-are unnecessary. After merge, generate a fresh matching plan; do not reuse setup
-plans. The user starts and approves the live apply.
+The earlier IAM and manual Apply branches are merged. Their dated source/branch
+and incomplete-draft notes below are historical; this checkpoint takes priority.
 
 ## State, tooling and verified plan workflow
 
@@ -89,8 +136,9 @@ plans. The user starts and approves the live apply.
 - Manual plan run 51991923936, job 160751936612, master 673aa8a, succeeded on
   2026-12-26: OIDC, backend init, validation, plan and private S3 upload. Only
   caller_arn output changed; no AWS resource changes were proposed or applied.
-- .github/workflows/terraform-plan.yml is workflow_dispatch only, master-only,
-  environment testing, concurrency terraform-testing-state. It never applies.
+- .github/workflows/terraform-plan.yml supports workflow_call only, master-only
+  and environment testing. Terraform operations use terraform-testing-state;
+  their sole coordinator holds testing-delivery. Plan never applies.
 - Private plan key: plans/testing/<run-id>/<attempt>/<commit>/testing.tfplan.
   Summary records bucket/key/exact VersionId/SHA256 checksum/source commit. Upload
   uses expected owner, SSE-S3, checksum and If-None-Match, and fails without a
@@ -198,23 +246,15 @@ claim its named-role scope prevents escalation by that trusted administrator.
 
 ## Next phases
 
-1. IAM commit/merge and fresh manual CI plan verification are complete (see current
-   checkpoint). Do not repeat role/policy setup.
-2. Discuss/build the separate manual apply workflow using terraform-testing-apply
-   approval. Match trusted master source, exact saved plan/version/checksum and
-   Terraform/provider versions; use state writes/lock, reject stale state and
-   handle failure without automatic app rollout. Same concurrency group as plan.
-   The complete manual workflow is prepared for commit; live verification
-   remains unfinished. No apply OIDC test or infrastructure mutation by this identity has
-   been verified. Do not call it production-ready.
-3. Agree infrastructure/backend/frontend coordination and last successful apply/
-   release baselines. Independent workflows need explicit needs/readiness gates
-   for dependent changes; compatible infra first, apps next, cleanup later.
-   Code-only releases must not unconditionally apply Terraform; infra-only changes
-   must not blindly deploy both apps. Existing release version inputs remain.
-4. Automate PR/master triggers LAST. Earlier premature auto triggers/preview trust
-   were discarded at user request. Do not restore them or introduce environments
-   without discussion. Deferred frontend caching must be fixed before production.
+1. Review the local coordinated-delivery implementation and give the requested
+   explanation of each file, dependency, value and identity. Do not re-teach the
+   old manual walkthrough or repeat successful setup applies without a reason.
+2. Commit/push/merge only when asked; merging enables the agreed automatic testing
+   pipeline. Verify first output-only approval and first component baselines in
+   hosted Actions; local fixtures do not prove hosted authentication/deployment.
+3. Exercise later failures, rollback and drift reporting deliberately. Improve
+   frontend caching in testing before production. Then design production inputs,
+   database credentials/snapshots, promotion and rollback with explicit approval.
 
 The dated reference below explains original imports and resource ownership. Its
 old pending setup/migration text is historical; the current checkpoint above wins.

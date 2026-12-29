@@ -1,12 +1,20 @@
 name: Terraform plan (testing)
 
 on:
-  workflow_dispatch:
+  workflow_call:
+    outputs:
+      plan_version_id:
+        value: ${{ jobs.plan.outputs.plan_version_id }}
+      plan_checksum_sha256:
+        value: ${{ jobs.plan.outputs.plan_checksum_sha256 }}
+      has_changes:
+        value: ${{ jobs.plan.outputs.has_changes }}
 
 permissions:
   contents: read
 
-# Serialize testing-state operations; the S3 lock also protects local runs.
+# The parent owns delivery concurrency; this group covers Terraform operations.
+# S3 locking separately protects Terraform clients using the same state.
 concurrency:
   group: terraform-testing-state
   cancel-in-progress: false
@@ -20,11 +28,9 @@ jobs:
     # Matches the environment in the plan role's GitHub OIDC subject.
     environment: testing
     outputs:
-      plan_bucket: ${{ steps.store_plan.outputs.bucket }}
-      plan_key: ${{ steps.store_plan.outputs.key }}
+      has_changes: ${{ steps.plan.outputs.has_changes }}
       plan_version_id: ${{ steps.store_plan.outputs.version_id }}
       plan_checksum_sha256: ${{ steps.store_plan.outputs.checksum_sha256 }}
-      source_sha: ${{ github.sha }}
     permissions:
       contents: read
       id-token: write
@@ -77,7 +83,20 @@ jobs:
         run: terraform validate -no-color
 
       - name: Plan testing infrastructure changes
-        run: terraform plan -input=false -no-color -lock-timeout=5m -out=testing.tfplan
+        id: plan
+        run: |
+          set +e
+          terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out=testing.tfplan
+          status=$?
+          set -e
+          case "$status" in
+            0) echo 'has_changes=false' >> "$GITHUB_OUTPUT" ;;
+            2) echo 'has_changes=true' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Check planned IAM administration before requesting approval
+        run: terraform show -json testing.tfplan | python3 "$GITHUB_WORKSPACE/.github/scripts/terraform/check_terraform_apply_plan.py"
 
       # Binary plans can contain sensitive state/configuration. Keep them private.
       - name: Preserve the exact plan in private S3 storage
@@ -105,7 +124,7 @@ jobs:
             exit 1
           fi
 
-          printf 'bucket=%s\nkey=%s\nversion_id=%s\nchecksum_sha256=%s\n' \
-            "$PLAN_BUCKET" "$PLAN_KEY" "$PLAN_VERSION_ID" "$PLAN_CHECKSUM_SHA256" >> "$GITHUB_OUTPUT"
-          printf '### Saved Terraform plan\n\n- Commit: `%s`\n- S3 object: `s3://%s/%s`\n- Version: `%s`\n- SHA-256 (base64): `%s`\n\nNo infrastructure changes were applied.\n' \
-            "$GITHUB_SHA" "$PLAN_BUCKET" "$PLAN_KEY" "$PLAN_VERSION_ID" "$PLAN_CHECKSUM_SHA256" >> "$GITHUB_STEP_SUMMARY"
+          printf 'version_id=%s\nchecksum_sha256=%s\n' \
+            "$PLAN_VERSION_ID" "$PLAN_CHECKSUM_SHA256" >> "$GITHUB_OUTPUT"
+          printf '### Saved Terraform plan\n\n- Commit: `%s`\n- S3 object: `s3://%s/%s`\n\nSaved plan identity:\n\n| Field | Value |\n|---|---|\n| `plan_run_id` | `%s` |\n| `plan_version_id` | `%s` |\n| `plan_checksum_sha256` | `%s` |\n\nNo infrastructure changes were applied.\n' \
+            "$GITHUB_SHA" "$PLAN_BUCKET" "$PLAN_KEY" "$GITHUB_RUN_ID" "$PLAN_VERSION_ID" "$PLAN_CHECKSUM_SHA256" >> "$GITHUB_STEP_SUMMARY"
